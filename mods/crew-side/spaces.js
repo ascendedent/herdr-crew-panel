@@ -529,7 +529,7 @@ export class SpaceList {
 
   // crew: which space row a dragged tab is over. Not hover: the tab that follows the pointer (crew-ghost) covers the rows.
   hoverTab(w, hovered, cx) {
-    if (!shared("crew.drag")) return;
+    if (!shared("crew.drag")?.tab) return;  // crew: a split cell being moved is not a tab for a space
     const over = hovered ? w.id : this.tabOver === w.id ? null : this.tabOver;
     if (over !== this.tabOver) { this.tabOver = over; cx.notify(); }
   }
@@ -569,7 +569,7 @@ export class SpaceList {
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       // crew: a tab dragged here from the tab row (crew-tabs)
-      .when(this.tabOver === w.id && Boolean(shared("crew.drag")), (el) => el.bg(t.selected)
+      .when(this.tabOver === w.id && Boolean(shared("crew.drag")?.tab), (el) => el.bg(t.selected)
         .child(div().absolute().left(0).top(5).bottom(5).w(2).rounded(1).bg(t.accent)))
       .on_window_mouse_move((e, cx) => this.hoverTab(w, inside(e), cx))
       .on_window_mouse_up("left", (e, cx) => { if (inside(e)) this.dropTab(w, cx); })
@@ -629,7 +629,7 @@ export class SpaceList {
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .when(this.tabOver === w.id && Boolean(shared("crew.drag")), (el) => el.bg(t.selected))
+      .when(this.tabOver === w.id && Boolean(shared("crew.drag")?.tab), (el) => el.bg(t.selected))
       .on_window_mouse_move((e, cx) => this.hoverTab(w, inside(e), cx))
       .on_window_mouse_up("left", (e, cx) => { if (inside(e)) this.dropTab(w, cx); })
       .on_mouse_down("right", () => this.menu(w))

@@ -64,10 +64,13 @@ function appIcon(program, size, t) {
     : image(program.icon).size(size).flex_none();
 }
 
+// crew: Herdr reports "working" while only a background shell runs; the Crew panel lists those in shared "crew.shells"
+const shown = a => a.status === "working" && (shared("crew.shells") ?? []).includes(a.address) ? "shell" : a.status;
 function mark(t, status, compact = false) {
   if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
     .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold().child(compact ? "!" : "Needs you");
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
+  if (status === "shell") return slot.child(svg("mods/crew-tabs/shell.svg").size(12).text_color(t.muted));  // crew: done, a background shell still runs
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
   const dot = div().size(7).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
@@ -236,7 +239,7 @@ export class AgentList {
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, byPriority && !a.pinned));
+      .child(mark(t, shown(a), byPriority && !a.pinned));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
@@ -300,7 +303,7 @@ export class AgentList {
       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => goTo(a))
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-      .child(mark(t, a.status, true))));
+      .child(mark(t, shown(a), true))));
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;

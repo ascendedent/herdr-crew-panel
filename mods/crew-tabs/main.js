@@ -49,6 +49,12 @@ function savedPanels() {
   return {};
 }
 
+// crew: true when everything "working" in that tab is only a background shell (the agent itself is done). See "crew.shells" in the crew mod.
+const shellOnly = tab => {
+  const busy = panes().filter(p => p.tab === tab && p.status === "working"), shells = shared("crew.shells") ?? [];
+  return busy.length > 0 && busy.every(p => shells.includes(p.terminal));
+};
+
 export default class Tabs extends View {
   init(_props, cx) {
     // Opened as the popup listing tabs scrolled out of view.
@@ -139,7 +145,7 @@ export default class Tabs extends View {
   }
 
   // crew: a dragged tab was let go. On a space, crew-side moves it; over another Herdr window, `crew tabdrop` does.
-  dropOutside(cx) {
+  dropOutside(cx, onPanes) {  // crew: onPanes = let go over the terminal area: show it side by side
     const tab = this.dragged;
     if (!tab) return;
     this.dragged = null;
@@ -147,9 +153,11 @@ export default class Tabs extends View {
     cx.spawn(async () => {
       let text;
       try {
-        const r = await exec(home() + "/.local/bin/crew", ["tabdrop", tab], { timeout: 60000 });
+        const where = shared("crew.drop");  // crew: set by crew-ghost while the tab is over the terminals
+        if (where) setShared("crew.drop", null);
+        const r = await exec(home() + "/.local/bin/crew", where ? ["dock", tab, where] : onPanes ? ["dock", tab] : ["tabdrop", tab], { timeout: 60000 });
         text = (r.code === 0 ? r.stdout : r.stderr).trim().replace(/^crew: /, "");
-        if (text) notify({ title: r.code === 0 ? "Tab moved" : "Tab not moved", body: text, level: r.code === 0 ? "success" : "warning", timeout: r.code === 0 ? 5000 : 12000 });
+        if (text) notify({ title: onPanes ? "Split view" : r.code === 0 ? "Tab moved" : "Tab not moved", body: text, level: r.code === 0 ? "success" : "warning", timeout: r.code === 0 ? 5000 : 12000 });
       } catch (e) { notify({ title: "Tab not moved", body: String(e?.message ?? e), level: "warning" }); }
     });
   }
@@ -227,7 +235,8 @@ export default class Tabs extends View {
           .on_click(() => pick(tab))
           .child(div().size(14).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))))
           .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
-          .when(tab.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+          .when(tab.status === "working", el => el.child(shellOnly(tab.id) ? svg("mods/crew-tabs/shell.svg").size(12).flex_none().text_color(t.muted)
+            : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
           .when(tab.status === "blocked" || tab.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[tab.status])));
       }));
   }
@@ -236,7 +245,10 @@ export default class Tabs extends View {
     const t = theme();
     if (this.menu) return this.renderMenu(t);
     const space = spaces().find(p => p.active);
-    const shown = space?.tabs ?? [];
+    // crew: while the split view is up, the tabs it shows leave the bar (their names sit above each terminal)
+    const splitText = JSON.stringify(layout() ?? {}), splitUp = splitText.includes('"crew-split"');
+    const inSplit = tab => splitUp && panes().some(p => p.tab === tab.id && p.terminal && splitText.includes(`"terminal":"${p.terminal}"`));
+    const shown = (space?.tabs ?? []).filter(tab => !inSplit(tab));
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
@@ -302,14 +314,19 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
-          else run("tab.select", { id: c.id });
+          else {
+            // crew: in the split view a click on a tab adds it (a plain select would show nothing: the tab view is hidden)
+            if (splitUp) exec(home() + "/.local/bin/crew", ["dock", c.id]).then(r => { if (r.code !== 0) notify({ title: "Split view", body: r.stderr.trim().replace(/^crew: /, ""), level: "warning", timeout: 8000 }); });
+            else run("tab.select", { id: c.id });
+          }
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
-        .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(!squeeze && c.status === "working", el => el.child(shellOnly(c.id) ? svg("mods/crew-tabs/shell.svg").size(12).flex_none().text_color(t.muted)
+          : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
@@ -336,6 +353,7 @@ export default class Tabs extends View {
     }
     const shape = `${[...ids]}|${selected}|${this.rowWidth}`;
     if (shape !== this.shape) { this.shape = shape; this.measure(cx); }
+
     const hiddenLeft = this.edges.left.filter(id => ids.has(id)), hiddenRight = this.edges.right.filter(id => ids.has(id));
     // How many tabs are off that side; a click lists them.
     const more = (side, hidden) => div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center().when(side === "left", el => el.mr(4)).when(side === "right", el => el.ml(4).mr(6))
@@ -368,6 +386,9 @@ export default class Tabs extends View {
       })
       // crew: a tab dragged off the row is offered to the Spaces list (crew-side), which moves it where it is dropped.
       .on_window_mouse_move((e, cx) => {
+        // crew: where the terminals are, for a split cell that starts its own drag (it cannot see the tab bar)
+        const area = { x: e.bounds.x, y: e.bounds.y + e.bounds.height, w: e.bounds.width }, was = shared("crew.area");
+        if (!was || was.x !== area.x || was.y !== area.y || was.w !== area.w) setShared("crew.area", area);
         if (e.pressed_button !== "left") { this.pressed = null; this.dropOutside(cx); }  // also the release this window never saw
         else if (this.pressed && !this.dragged && (e.local_position.y < 0 || e.local_position.y > e.bounds.height)) {
           setShared("crew.drag", { tab: this.dragged = this.pressed });
@@ -375,10 +396,10 @@ export default class Tabs extends View {
           const lead = allPanes.find(p => p.tab === c?.id && p.program?.agent) ?? allPanes.find(p => p.tab === c?.id);
           // the tab that follows the pointer (crew-ghost, a frameless window over this one)
           this.ghost = openOverlay({ mod: "crew-ghost", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 },
-            props: { name: c ? label(c, lead) : "Tab", icon: lead?.program?.icon ?? null, tint: Boolean(lead?.program?.tint), at: e.position } });
+            props: { area: { x: e.bounds.x, y: e.bounds.y + e.bounds.height, w: e.bounds.width }, name: c ? label(c, lead) : "Tab", icon: lead?.program?.icon ?? null, tint: Boolean(lead?.program?.tint), at: e.position } });
         }
       })
-      .on_window_mouse_up("left", (_e, cx) => this.dropOutside(cx))
+      .on_window_mouse_up("left", (e, cx) => this.dropOutside(cx, e.local_position.y > e.bounds.height && e.local_position.x >= 0 && e.local_position.x <= e.bounds.width))
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
@@ -390,7 +411,13 @@ export default class Tabs extends View {
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
-          .children(shown.map(item)))
+          // crew: the split view's own chip (click = back to tabs), then the tabs that are not in it
+          .children(splitUp
+            ? [h_flex().id("split-back").h(TAB_HEIGHT).px(13).gap(7).rounded_t(9).items_center().flex_none().text_size(12.5).font_medium()
+                .bg(t.background).text_color(t.foreground).tooltip("Back to one tab at a time")
+                .on_click(() => { exec(home() + "/.local/bin/crew", ["split", "off"]); })
+                .child("Split view").child(div().text_color(t.dim).child("×")), ...shown.map(item)]
+            : shown.map(item)))
         .when(hiddenLeft.length > 0, el => el.child(fade("left")))
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))

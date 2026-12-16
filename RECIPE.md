@@ -9,7 +9,7 @@ Herdr's default window with a panel on the right that runs a crew of named Claud
 - Herdr's `main` layout unchanged on the left: sidebar (Spaces, Agents), tab bar, the active tab's panes, Files and Changes.
 - A 320px **Crew** panel on the right, on the theme's `chrome`:
   - Header: "Crew", then `+ Agent`, `Window`, refresh and a `»` button that folds the panel to a 44px tray (`«` opens it again).
-  - Three setting rows: Split (`1x2`, `2x1`, `2x2`, `Off`), Sound (`On`, `Needs me`, `Off`), Pop-ups (`On`, `Needs me`, `Off`, and a gear for Herdr's alert settings).
+  - Three setting rows: Split (the layout in use is lit: `1x2`, `2x1`, `2x2`, `1x3`, `3x1`; `Off` goes back to tabs), Sound (`On`, `Needs me`, `Off`), Pop-ups (`On`, `Needs me`, `Off`, and a gear for Herdr's alert settings).
   - One section per group, headed by the group's name in capitals and, when a window shows that group's space, "this window" or "window N".
   - One row per agent: a status dot, its name, its state in words, and one button (`Go to` when it has a tab in Herdr, `Open` when it does not). Clicking the row opens its detail: what it owns, its folder, when it last handed off, and Hand off and restart, Rename, Retire, and a Move to button per other group.
 - Every button has a tooltip saying what it does.
@@ -21,7 +21,7 @@ Herdr's default window with a panel on the right that runs a crew of named Claud
 - **Go to** shows the agent in the window that already has its space up and raises that window; with no such window it switches this one. Clicking an agent in the sidebar's Agents list or an "agent needs you" pop-up does the same.
 - **Hand off and restart** sends `/handoff`, waits until the agent has rewritten its prompt file, sends `/exit`, and starts a fresh session from that prompt in the same tab. It refuses while the agent is working or waiting on you.
 - **Move to** changes the agent's group, its roster line and, if it has one, moves its tab to that group's space. The session keeps running.
-- **Split** shows 2 to 4 picked agents side by side in this window in place of the tab view; `Off` goes back.
+- **Split view:** drag a tab onto the terminal area; a shadow shows where it lands. Up to four terminals, each with its name above it. The Split row lights the layout in use; `Off`, or the Split view chip in the tab bar, goes back to tabs.
 - **Sound** and **Pop-ups** apply to every window. With several windows, only window 1 plays sounds.
 - **Window** opens another Herdr window on the same agents.
 - Drag a tab off the tab bar onto a space in the sidebar: the tab follows the pointer, the space lights up, and the tab moves there. An agent's tab moves its group and roster line too. On KDE, letting go over another Herdr window moves it to the space that window shows.
@@ -32,6 +32,10 @@ Herdr's default window with a panel on the right that runs a crew of named Claud
 - `mods/crew`: the panel. Polls `crew status` (JSON: groups, agents, which window shows which space, sound, pop-ups) and matches each agent to `agents()` by tab name. Every button is `exec("~/.local/bin/crew", [...])` and reports the script's output with `notify`. Folding resizes its own layout node with `layout.resize`.
 - `mods/crew-form`: the add / rename / retire dialog (`openOverlay` kind `dialog`), with `pickFolder`.
 - `mods/crew-toast`: Herdr's `toast`, hiding pop-ups according to `shared("crew.popups")`, and sending a click on an agent pop-up through `crew goto`.
+- `mods/crew-cell`: the name strip above each terminal in the split view (status, name, an x; drag it to move that terminal or up to the tab bar to take it out).
+- Split view: `crew dock <tab id> [where]` and `crew undock <terminal>` rebuild a `crew-split` node (a column of rows of terminal blocks) with `layout.set` and hide the tab view. `crew-ghost` draws the drop shadow and publishes the slot under the pointer in shared `crew.drop`; `landing()` there holds the rules. Layouts: 1x2, 2x1, 1x3, 3x1, two and one, 2x2.
+- `crew tell "<name>" "<message>"`: `hc send` to the other agent's terminal, stamped `<crew from="...">` with the command to answer. Works for any program in a tab.
+- A finished agent with a background shell: Herdr reports `working` with the message "N shell still running"; `crew status` lists those terminals and the mods draw a shell icon instead of the spinner.
 - `mods/crew-tabs`, `mods/crew-side`, `mods/crew-ghost`: the tab drag. See the recipe at https://github.com/ascendedent/herdr-tab-drag for how it works; here the drop runs `crew tab <tab id> <space id>` and a release anywhere runs `crew tabdrop <tab id>`.
 - `crew` (bash, `jq`, `perl`): the commands. Data in `~/.config/herdr-crew`: `prompts/<id>.md` and `<id>.name`, `roster.md` with one `Window "<GROUP>":` section per group, and one `N-<group>.tabs` file per group with a line `title: <name>;; workdir: <folder>;; command: <data>/start <id>` per agent.
 - `start`: runs `claude -n "<name>" "<prompt>"`, and when it exits offers a fresh one from the rewritten prompt.

@@ -1,7 +1,7 @@
 // Crew: the agent roster as a panel. Every button runs the same `crew` script the terminal uses,
 // so the files in the crew data folder stay the single source of truth.
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, agents, theme, run, layout, setShared, notify, openOverlay, home, shared, checking, window } from "herdr";
 
@@ -23,7 +23,6 @@ export default class Crew extends View {
     this.error = null;
     this.where = [];     // which space each Herdr window shows
     this.me = 1;         // this window's number
-    this.picked = [];    // agent names chosen for split view, in pick order (max 4)
     this.tick = shared("crew.tick");
     if (checking()) return;
     // Only the roster files are polled; live status comes from Herdr itself.
@@ -44,6 +43,8 @@ export default class Crew extends View {
         this.sound = j.sound ?? "on";
         this.popups = j.popups ?? "all";
         setShared("crew.popups", this.popups);  // crew-toast reads this
+        // agents that are done but have a background shell running: Herdr calls that "working"; every crew mod draws it differently
+        if (JSON.stringify(j.shells ?? []) !== JSON.stringify(shared("crew.shells") ?? [])) setShared("crew.shells", j.shells ?? []);
         this.error = null;
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -70,12 +71,6 @@ export default class Crew extends View {
     });
   }
 
-  // Split view for this window: 2 to 4 picked agents side by side, or back to one.
-  split(cx, shape) {
-    if (shape !== "off" && this.picked.length < 2) { notify({ title: "Split view", body: "Pick 2 to 4 agents first with the + next to each one.", level: "warning", timeout: 6000 }); return; }
-    this.crew(cx, { id: "split", name: "Split view" }, "splitting", ["split", shape, ...(shape === "off" ? [] : this.picked)]);
-  }
-
   form(mode, row) {
     openOverlay({ mod: "crew-form", kind: "dialog", width: 460, props: { mode, name: row?.name ?? null, groups: this.groups, group: row?.group ?? null } });
   }
@@ -92,6 +87,9 @@ export default class Crew extends View {
     const node = find(layout());
     const slim = (node?.size?.px ?? 320) <= 80;
     const resize = (px) => { if (node?.id) run("layout.resize", { id: node.id, px }); };
+    // the split view this window shows, as terminals per row ("2,1"), or "" for plain tabs
+    const findSplit = (n) => !n || typeof n !== "object" ? null : n.id === "crew-split" ? n : (Array.isArray(n) ? n : Object.values(n)).map(findSplit).find(Boolean) ?? null;
+    const splitNow = (findSplit(layout())?.children ?? []).map((r) => (r.children ?? []).length).join(",");
     const button = (id, label, onClick, primary, tip) =>
       (tip ? (e) => e.tooltip(tip) : (e) => e)(h_flex().id(id).flex_none().h(24).px(9).items_center().rounded(6).border_1()
         .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
@@ -103,7 +101,8 @@ export default class Crew extends View {
       const where = a ? "herdr" : row.running ? "konsole" : "off";
       const busy = this.busy[row.id];
       const color = a ? (t[a.status] ?? t.idle) : where === "konsole" ? t.muted : t.dim;
-      const state = busy ? busy + "…" : a ? ({ blocked: "needs you", done: "update" }[a.status] ?? a.status) : where === "konsole" ? "outside Herdr" : "not running";
+      const shell = a?.status === "working" && (shared("crew.shells") ?? []).includes(a.address);
+      const state = busy ? busy + "…" : shell ? "shell running" : a ? ({ blocked: "needs you", done: "update" }[a.status] ?? a.status) : where === "konsole" ? "outside Herdr" : "not running";
       const open = this.open === row.id;
 
       const main = busy ? null
@@ -117,17 +116,11 @@ export default class Crew extends View {
         // shape as well as colour: "!" badge = needs you, filled dot = update to read, ring = working, faint dot = idle
         .child(a?.status === "blocked"
           ? h_flex().flex_none().w(14).h(14).ml(-3).mr(-3).rounded(4).bg(t.blocked).items_center().justify_center().text_size(10.5).font_semibold().text_color(t.chrome).child("!")
+          : shell ? svg("mods/crew-tabs/shell.svg").size(11).flex_none().ml(-2).mr(-1).text_color(t.muted)
           : a?.status === "working" ? div().flex_none().w(8).h(8).rounded(4).border_1().border_color(color)
           : div().flex_none().w(8).h(8).rounded(4).bg(color).opacity(a?.status === "done" ? 1 : 0.45))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(where === "off" ? t.muted : t.foreground).child(row.name))
         .child(div().flex_none().text_size(11).text_color(a?.status === "blocked" ? t.blocked : t.dim).child(state));
-      if (a) {
-        const at = this.picked.indexOf(row.name);
-        head.child(button(`pick-${row.id}`, at >= 0 ? String(at + 1) : "+", (_e, cx) => {
-          if (at >= 0) this.picked.splice(at, 1); else if (this.picked.length < 4) this.picked.push(row.name);
-          cx.notify(); cx.stop_propagation();
-        }, at >= 0, at >= 0 ? "Picked for split view. Click to unpick" : "Pick for split view (2 to 4 agents)"));
-      }
       if (main) head.child(main);
 
       if (!open) return head;
@@ -149,7 +142,9 @@ export default class Crew extends View {
     const needs = agents().filter((a) => a.status === "blocked" && this.rows.some((r) => r.name === a.tab_name)).length;
     const updates = agents().filter((a) => a.status === "done" && this.rows.some((r) => r.name === a.tab_name)).length;
     const body = v_flex().flex_1().min_h(0).overflow_y_scrollbar();
-    for (const g of this.groups) {
+    // the group this window shows comes first (the sort is stable, so the rest keep their order)
+    const mine = (g) => this.where.some((w) => w.n === this.me && w.s === g.toUpperCase());
+    for (const g of [...this.groups].sort((x, y) => mine(y) - mine(x))) {
       const rows = this.rows.filter((r) => r.group === g);
       if (!rows.length) continue;
       // which windows have this group's space up right now
@@ -202,11 +197,16 @@ export default class Crew extends View {
         .child(button("crew-refresh", "↻", (_e, cx) => this.refresh(cx), false, "Reload the roster now"))
         .child(button("crew-slim", "»", () => resize(44), false, "Collapse this panel to a slim tray")))
       .child(h_flex().flex_none().h(32).px(10).gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.picked.length ? `Split · ${this.picked.length} picked` : "Split"))
-        .child(button("split-1x2", "1x2", (_e, cx) => this.split(cx, "1x2"), false, "Picked agents side by side"))
-        .child(button("split-2x1", "2x1", (_e, cx) => this.split(cx, "2x1"), false, "Picked agents stacked"))
-        .child(button("split-2x2", "2x2", (_e, cx) => this.split(cx, "2x2"), false, "Picked agents in a grid, up to four"))
-        .child(button("split-off", "Off", (_e, cx) => this.split(cx, "off"), false, "Back to one agent at a time")))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child("Split"))
+        // not buttons: the split is made by dragging tabs onto the terminals. The one in use is lit.
+        .children([["1x2", ["2"], "Two side by side"], ["2x1", ["1,1"], "Two stacked"], ["2x2", ["2,2", "2,1", "1,2"], "A grid of four, or three as two and one"],
+          ["1x3", ["3"], "Three columns"], ["3x1", ["1,1,1"], "Three rows"]].map(([label, shapes, tip]) => {
+          const on = shapes.includes(splitNow);
+          return h_flex().id("split-" + label).flex_none().h(24).px(6).items_center().rounded(6).border_1().text_size(11.5)
+            .border_color(on ? t.solid : t.border).bg(on ? t.solid : t.chrome).text_color(on ? t.solid_foreground : t.dim)
+            .tooltip(tip + ". Drag a tab onto the terminals to split").child(label);
+        }))
+        .child(button("split-off", "Off", (_e, cx) => this.crew(cx, { id: "split", name: "Split view" }, "closing", ["split", "off"]), !splitNow, "Back to one tab at a time")))
       // Settings that apply to every Herdr window at once.
       .child(h_flex().flex_none().h(32).px(10).gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child("Sound"))

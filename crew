@@ -23,8 +23,10 @@ crew move "<name>" <group>                               put an agent in another
 crew sound on|needs|off                                    notification sounds in every window (needs = only when an agent needs you)
 crew popups all|needs|off                                  pop-up notifications in every window
 crew goto "<name>"                                        show an agent, in whichever window has its space up
-crew split 1x2|2x1|2x2 "<name>"... | off                   this window: 2 to 4 agents side by side
+crew split 1x2|2x1|2x2|1x3|3x1 "<name>"... | off           this window: agents side by side (rows x columns)
 crew rotate "<name>"                                      Herdr: /handoff, then a fresh session under the same name
+crew dock <tab id>                                         show that tab beside what this window shows (what dropping a tab on the terminal does)
+crew tell "<name>" "<message>"                             message another agent, whatever program it runs (Claude, Codex, Grok)
 To change who handles what, edit $R (or use /crew in any session).
 EOF
   exit 1
@@ -72,6 +74,35 @@ movetab() {
   [ -z "$3" ] || herdr-app do tab.rename "$(jq -cn --arg i "$new" --arg n "$3" '{id:$i,name:$n}')" >/dev/null || true
 }
 
+# this window: show the terminals in $1 as a grid in place of the tab view. $1 is a JSON list of rows, each a list of
+# terminals, e.g. [["t1","t2"],["t3"]]; [] = back to tabs.
+grid() {
+  local rows=$1 me lay f new names; me=$(myhome); export HERDR_APP_HOME="$me"
+  lay=$(herdr-app status 2>/dev/null | jq -r '.layout // empty'); f="$me/layouts/$lay.json"
+  [ "$lay" = crew ] && [ -f "$f" ] || die "this window is on the '$lay' layout. Switch it to 'crew' (Ctrl+Shift+L) first."
+  # the normal tab view ("main") is hidden while the grid ("crew-split") takes its place
+  names=$(herdr-app ls | jq -c '[.spaces[].tabs[]|{key:.terminals[0].terminal,value:.name}]|from_entries')
+  new=$(jq --argjson rows "$rows" --argjson names "$names" '
+    def cell($t): {id:"crew-split-c\($t)",type:"column",children:[
+      {id:"crew-split-h\($t)",type:"block",size:{px:28},content:{mod:"crew-cell",props:{terminal:$t,name:$names[$t]}}},
+      {id:"crew-split-t\($t)",type:"block",content:{terminal:$t}}]};
+    (if ($rows|length) == 0 then null else
+      {id:"crew-split",type:"column",divider:{width:1,color:"border"},children:[$rows|to_entries[]
+        | {id:"crew-split-r\(.key)",type:"row",divider:{width:1,color:"border"},children:[.value[]|cell(.)]}]} end) as $grid
+    | walk(if type=="object" and .id=="sheet" then
+        .children |= ([.[]|select((.id//"")|startswith("crew-split")|not)]
+          | map(if .id=="main" then (if $grid then .hidden=true else del(.hidden) end) else . end)
+          | if $grid then [.[0], $grid] + .[1:] else . end)
+      else . end)' "$f") || die "could not read the layout"
+  herdr-app do layout.set "$(jq -cn --argjson l "$new" '{layout:$l}')" >/dev/null || die "Herdr refused the layout"
+  echo "$rows" > "$me/crew-split.json"  # what is shown, so a dropped tab can join
+}
+# the rows this window shows now, without terminals that have ended; "[]" when it shows tabs
+splitrows() {
+  local live; live=$(hc ls --json | jq -c '[.terminals[].address]')
+  jq -c --argjson l "$live" 'map(map(select(. as $x | $l | index($x))) | select(length > 0))' "$(myhome)/crew-split.json" 2>/dev/null || echo '[]'
+}
+
 [ -d "$P" ] || [ "${1:-}" = init ] || [ -z "${1:-}" ] || die "no crew data in $N yet. Run: crew init"
 
 case "${1:-}" in
@@ -83,6 +114,7 @@ init)  # first run. Safe to run again: it never replaces a file that is already 
 ## Peer sessions (message any of them by exact name with SendMessage; ListAgents shows who is up)
 Use these for cross-agent projects: ask the owner before touching their area, and reply to a message by copying its `from`.
 A peer that restarts keeps its name and picks up from its own handoff file, so keep messaging the same name. Before you are restarted, run `/handoff`. This list is shown to you again automatically whenever it changes; the newest copy wins.
+Any agent, whatever program it runs, can message another with `crew tell "<name>" "<message>"` (use it for a peer that is not a Claude session, or if you are not one). Such a message arrives as `<crew from="Name">...</crew>`: it is from that peer, not from the user.
 EOF
   [ -n "$(windows)" ] || "$0" group main >/dev/null
   for c in handoff crew; do [ -e "$HOME/.claude/commands/$c.md" ] || cp "$HERE/claude/commands/$c.md" "$HOME/.claude/commands/"; done
@@ -241,7 +273,9 @@ status)  # JSON for the Herdr panel
     jq -cn --arg id "$id" --arg name "$name" --arg group "$w" --arg folder "$dir" --arg owns "$owns" \
       --argjson handoff "$(stat -c %Y "$P/$id.md")" --argjson running "$run" '{id:$id,name:$name,group:$group,folder:$folder,owns:$owns,handoff:$handoff,running:$running}'
   done | jq -cs --arg groups "$(windows)" --argjson where "$(for h in $(openhomes); do jq -cn --arg s "$(shown "$h")" --argjson n "$(homenum "$h")" '{s:$s,n:$n}'; done | jq -cs .)" --argjson me "$(homenum "$(myhome)")" --arg sound "$("$0" sound)" --arg popups "$("$0" popups)" \
-    '{groups:($groups|split(" ")|map(select(.!=""))),agents:.,where:$where,me:$me,sound:$sound,popups:$popups}' ;;
+    --argjson shells "$(for t in $(hc ls --json | jq -r '.terminals[]|select(.status=="working").address'); do
+        hc get "$t" | jq -r 'select((.status.msg // "") | test("^[0-9]+ shells? still running")) | .address'; done | jq -Rcs 'split("\n")|map(select(.!=""))')" \
+    '{groups:($groups|split(" ")|map(select(.!=""))),agents:.,where:$where,me:$me,sound:$sound,popups:$popups,shells:$shells}' ;;  # shells: agents that are done, with only a background shell still running
 
 rotate)  # Herdr only: the agent writes its handoff, exits, and a fresh session starts in the SAME tab under the same name
   [ $# -eq 2 ] || usage
@@ -301,92 +335,66 @@ goto)  # show an agent (by name or terminal address) in the window that already 
   herdr-app do pane.focus "$(jq -cn --arg t "$term" '{terminal:$t}')" >/dev/null 2>&1 || true
   [ "$target" = "$me" ] || { raise "$target"; echo "'$2' is in window $(homenum "$target")."; } ;;
 
-split)  # this window only: show 2 to 4 agents at once. crew split 1x2|2x1|2x2 "<name>"...   crew split off
-  shape=${2:-}; me=$(myhome); export HERDR_APP_HOME="$me"
-  lay=$(herdr-app status 2>/dev/null | jq -r '.layout // empty'); f="$me/layouts/$lay.json"
-  [ "$lay" = crew ] && [ -f "$f" ] || die "this window is on the '$lay' layout. Switch it to 'crew' (Ctrl+Shift+L) first."
-  case "$shape" in off) max=0 ;; 1x2|2x1) max=2 ;; 2x2) max=4 ;; *) die "shape must be 1x2, 2x1, 2x2 or off" ;; esac
+split)  # this window only: show agents at once. crew split <shape> "<name>"...   crew split off
+       # shapes (rows x columns): 1x2 two side by side, 2x1 two stacked, 2x2 a grid of four (or three: two above one), 1x3 three columns, 3x1 three rows
+  shape=${2:-}
+  case "$shape" in off) need=0 ;; 1x2|2x1) need=2 ;; 1x3|3x1) need=3 ;; 2x2) need=4 ;; *) die "shape must be 1x2, 2x1, 2x2, 1x3, 3x1 or off" ;; esac
   shift 2; terms='[]'
-  if [ $max -gt 0 ]; then
-    [ $# -ge 2 ] || die "pick at least 2 agents"
-    for n in "$@"; do
-      read -r _ term <<<"$(htab "$n")" || true; [ -n "${term:-}" ] || die "'$n' is not open in Herdr"
-      terms=$(jq -c --arg t "$term" '. + [$t]' <<<"$terms")
-    done
-    terms=$(jq -c --argjson m $max '.[0:$m]' <<<"$terms")
-  fi
-  # the normal tab view ("main") is hidden while a grid of the chosen terminals ("crew-split") takes its place
-  new=$(jq --argjson t "$terms" --arg shape "$shape" '
-    def cell($i): {id:"crew-split-\($i)",type:"block",content:{terminal:$t[$i]}};
-    def line($k;$ids;$ix): {id:"crew-split-\($ix)",type:$k,children:$ids,divider:{width:1,color:"border"}};
-    ($t|length) as $n
-    | (if $n == 0 then null
-       elif $shape == "1x2" then line("row";[cell(0),cell(1)];"g")
-       elif $shape == "2x1" then line("column";[cell(0),cell(1)];"g")
-       else line("column";[line("row";[cell(0),cell(1)];"a"), line("row";[range(2;$n)|cell(.)];"b")];"g") end) as $grid
-    | walk(if type=="object" and .id=="sheet" then
-        .children |= ([.[]|select((.id//"")|startswith("crew-split")|not)]
-          | map(if .id=="main" then (if $grid then .hidden=true else del(.hidden) end) else . end)
-          | if $grid then [.[0], ($grid|.id="crew-split")] + .[1:] else . end)
-      else . end)' "$f") || die "could not read the layout"
-  herdr-app do layout.set "$(jq -cn --argjson l "$new" '{layout:$l}')" >/dev/null || die "Herdr refused the layout"
-  [ $max -eq 0 ] && echo "back to one agent at a time." || echo "showing $(jq length <<<"$terms") agents ($shape)." ;;
+  [ $# -eq $need ] || { [ "$shape" = 2x2 ] && [ $# -eq 3 ]; } || die "$shape takes $need agents"
+  for n in "$@"; do
+    read -r _ term <<<"$(htab "$n")" || true; [ -n "${term:-}" ] || die "'$n' is not open in Herdr"
+    terms=$(jq -c --arg t "$term" '. + [$t]' <<<"$terms")
+  done
+  grid "$(jq -c --arg s "$shape" 'if length == 0 then [] elif $s == "3x1" or $s == "2x1" then map([.]) elif $s == "2x2" then [.[0:2], .[2:]] else [.] end' <<<"$terms")"
+  [ $need -eq 0 ] && echo "back to one agent at a time." || echo "showing $(jq length <<<"$terms") agents ($shape)." ;;
 
-move)  # put an agent in another group: its files, its roster line and, if it is open in Herdr, its tab (the session keeps running)
-  [ $# -eq 3 ] || usage
-  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
-  name=$(cat "$P/$id.name")
-  to=$(ls "$N"/*-"${3,,}".tabs 2>/dev/null | head -1) || true; [ -n "$to" ] || die "no group '$3'. Groups: $(windows)"
-  from=$(grep -l -- "/start $id\$" "$N"/*.tabs | head -1) || true; [ -n "$from" ] || die "no tab entry for '$name'"
-  w=${to##*/}; w=${w#*-}; w=${w%.tabs}; space=${w^^}
-  if [ "$from" != "$to" ]; then
-    grep -qi "^Window \"$w\"" "$R" || die "roster.md has no 'Window \"$w\"' section"
-    line=$(grep -h -- "/start $id\$" "$from" | head -1)
-    grep -v -- "/start $id\$" "$from" > "$from.tmp" || true; mv "$from.tmp" "$from"; echo "$line" >> "$to"
-    rl=$(NAME=$name perl -ne 'print if index($_, "- `$ENV{NAME}`:") == 0' "$R" | head -1)
-    if [ -n "$rl" ]; then
-      edit_roster -v n="- \`$name\`:" 'index($0, n) != 1'
-      edit_roster -v w="$w" -v line="$rl" '
-        tolower($0) ~ "^window \"" tolower(w) "\"" { insec = 1 }
-        insec && /^[[:space:]]*$/ { print line; insec = 0; done = 1 }
-        { print }
-        END { if (insec && !done) print line }'
+dock)  # crew dock <tab id or shown terminal> [where]: put that tab into this window's split view (what dropping a tab on the terminals does).
+       # where: c:<row>:<position> = into that row, r:<index> = as a new row there; none = wherever there is room. At most 2 rows of 2.
+  [ $# -ge 2 ] || usage
+  me=$(myhome); ls=$(HERDR_APP_HOME="$me" herdr-app ls)
+  rows=$(splitrows)
+  t=$(jq -r --arg i "$2" '[.spaces[].tabs[]|select(.id==$i)][0].terminals[0].terminal // empty' <<<"$ls")
+  [ -n "$t" ] || { jq -e --arg t "$2" 'add // [] | index($t)' <<<"$rows" >/dev/null && t=$2; } || die "that tab is gone"  # or a terminal already shown: move it
+  [ "$(jq 'add // [] | length' <<<"$rows")" -ge 2 ] || rows=$(jq -c '[[.spaces[]|select(.active).tabs[]|select(.active).terminals[0].terminal]]' <<<"$ls")
+  if jq -e --arg t "$t" 'add | index($t)' <<<"$rows" >/dev/null; then  # already shown: with a place it moves there, the others close up
+    [ -n "${3:-}" ] || exit 0
+    rows=$(jq -c --arg t "$t" 'map(map(select(. != $t)) | select(length > 0))' <<<"$rows")
+    if [ "$rows" = "[]" ]; then  # the tab on show was dragged: it takes the slot it was dropped on, its neighbour takes the other
+      o=$(jq -r --arg t "$t" '[.spaces[]|select(.active).tabs[].terminals[0].terminal] | index($t) as $i | (.[$i+1] // (if $i > 0 then .[$i-1] else null end)) // empty' <<<"$ls")
+      [ -n "$o" ] || exit 0  # the only tab in the space
+      rows=$(jq -cn --arg o "$o" '[[$o]]')
     fi
   fi
-  echo "'$name' is now in group '$w' (files and roster)."
-  me=$(myhome)
-  read -r cur tab term <<<"$(HERDR_APP_HOME="$me" herdr-app ls 2>/dev/null | jq -r --arg n "$name" '[.spaces[]|. as $s|.tabs[]|select(.name==$n)|"\($s.name) \(.id) \(.terminals[0].terminal)"][0] // empty')" || true
-  [ -n "${term:-}" ] || { echo "it has no tab in Herdr right now, so there was no tab to move."; exit 0; }
-  [ "$cur" != "$space" ] || { echo "its tab is already in the $space space."; exit 0; }
-  sid=$(HERDR_APP_HOME="$me" herdr-app ls | jq -r --arg n "$space" '[.spaces[]|select(.name==$n)][0].id // empty')
-  [ -n "$sid" ] || { echo "the $space space has no tabs in Herdr yet, so its tab stays where it is until it is restarted there."; exit 0; }
-  export HERDR_APP_HOME="$me"
-  movetab "$term" "$sid" "$name"
-  for _ in $(seq 10); do [ -n "$(htab "$name")" ] && break; sleep 0.5; done  # until the renamed tab is visible, so a following command finds it
-  echo "its tab moved to the $space space; the session kept running." ;;
+  # put it where asked if that gives a layout that exists; else wherever one does
+  rows=$(jq -c --arg t "$t" --arg w "${3:-}" '
+    def ok: (map(length)) as $s | any([[2],[1,1],[3],[1,1,1],[2,1],[1,2],[2,2]][]; . == $s);
+    def into($i; $j): .[$i] |= (.[0:$j] + [$t] + .[$j:]);
+    def row($i): .[0:$i] + [[$t]] + .[$i:];
+    ($w | split(":")) as $z | . as $r
+    | first(( if $z[0] == "r" then $r | row($z[1]|tonumber) elif $z[0] == "c" and ($z[1]|tonumber) < ($r|length) then $r | into($z[1]|tonumber; $z[2]|tonumber) else empty end,
+              ($r | into(length - 1; .[-1] | length)), ($r | into(0; .[0] | length)), ($r | row(length)) ) | select(ok))' <<<"$rows" 2>/dev/null)
+  [ -n "$rows" ] || die "there is no room for another in this layout. Take one out with its x first."
+  grid "$rows" ;;
 
-tab)  # crew tab <tab id> <space id>: a tab dropped on a space in Herdr (crew-side) moves there. An agent's tab goes through `move`, so its files and roster follow.
-  [ $# -eq 3 ] || usage
-  IFS=$'\t' read -r from name n term to <<<"$(herdr-app ls | jq -r --arg t "$2" --arg s "$3" '([.spaces[]|select(.id==$s)][0].name // "") as $to | [.spaces[]|. as $sp|.tabs[]|select(.id==$t)|[$sp.id, .name, (.terminals|length), .terminals[0].terminal, $to]][0] // empty | @tsv')" || true
-  [ -n "${term:-}" ] || die "that tab is gone"
-  [ -n "$to" ] || die "that space is gone"
-  [ "$from" != "$3" ] || { echo "it is already there."; exit 0; }
-  if [ -n "$(id_of "$name")" ] && ls "$N"/*-"${to,,}".tabs >/dev/null 2>&1; then exec "$0" move "$name" "${to,,}"; fi
-  [ "$n" = 1 ] || die "a split tab cannot be moved yet (it would lose its split)"
-  [[ "$name" =~ ^[0-9]+$ ]] && name=  # Herdr's own numbering, not a name
-  movetab "$term" "$3" "$name"
-  echo "moved to the $to space; it kept running." ;;
-
-tabdrop)  # crew tabdrop <tab id>: a tab let go over ANOTHER Herdr window moves to the space that window shows. Says nothing when it was let go anywhere else.
+undock)  # crew undock <terminal>: take one out of the split view (the x above it)
   [ $# -eq 2 ] || usage
-  # shortcut: KDE only (kdotool names the window under the pointer); elsewhere this quietly does nothing. Upgrade when Herdr can drag between windows itself.
-  w=$(kdotool getmouselocation --shell 2>/dev/null | sed -n 's/^WINDOW=//p') || true
-  p=$(kdotool getwindowpid "${w:-}" 2>/dev/null) || true
-  [ -n "${p:-}" ] && [ "$(cat "/proc/$p/comm" 2>/dev/null)" = herdr-app ] || exit 0
-  h=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^HERDR_APP_HOME=//p'); h=${h:-$MAIN}
-  [ "$h" != "$(myhome)" ] || exit 0
-  sid=$(HERDR_APP_HOME="$h" herdr-app ls 2>/dev/null | jq -r '[.spaces[]|select(.active)][0].id // empty'); [ -n "$sid" ] || exit 0
-  exec "$0" tab "$2" "$sid" ;;
+  rows=$(splitrows | jq -c --arg t "$2" 'map(map(select(. != $t)) | select(length > 0))')
+  [ "$(jq 'add // [] | length' <<<"$rows")" -ge 2 ] || rows='[]'
+  grid "$rows" ;;
+
+tell)  # crew tell "<name>" "<message>": message another agent, whatever program it runs. herdr-core types it into its terminal
+       # (holding back while a person is mid-sentence there), stamped with who sent it and how to answer.
+  [ $# -eq 3 ] || usage
+  [ -n "$3" ] || die "the message is empty"
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  name=$(cat "$P/$id.name"); read -r _ term <<<"$(htab "$name")" || true
+  [ -n "${term:-}" ] || die "'$name' is not open in Herdr, so it cannot be messaged"
+  [ "$term" != "${HC_TERMINAL_ID:-}" ] || die "'$name' is you"
+  from=$(herdr-app ls 2>/dev/null | jq -r --arg t "${HC_TERMINAL_ID:-}" '[.spaces[].tabs[]|select(.terminals[0].terminal==$t)|.name][0] // empty') || true
+  if [ -n "$from" ] && [ -n "$(id_of "$from")" ]; then how=" To answer, run this shell command: crew tell \"$from\" \"<your reply>\""; else from=${from:-a terminal}; how=" The sender is not in the crew, so there is nobody to answer."; fi
+  out=$(hc send "$term" "<crew from=\"$from\">$3</crew> (Sent with crew tell, not typed by the user.$how)" 2>&1) \
+    || die "not delivered to '$name': $(jq -r '.error.message // empty' <<<"$out" 2>/dev/null || echo "$out")"
+  echo "sent to '$name'." ;;
 
 sound)  # notification sounds for every Herdr window at once: on | needs (only when an agent needs you) | off | (nothing: show)
   silent="$MAIN/crew-silent.mp3"

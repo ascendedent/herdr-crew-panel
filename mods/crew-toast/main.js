@@ -12,7 +12,9 @@ const DOT = { error: "blocked", warning: "working", success: "done", info: "acce
 // "off" shows none; "needs" shows only the ones that need the person (level error or warning).
 const hidden = (p) => {
   const mode = shared("crew.popups") ?? "all";
-  return mode === "off" || (mode === "needs" && p.level !== "error" && p.level !== "warning");
+  const needs = p.level === "error" || p.level === "warning";
+  // "off" still shows a failed action of the person's own (no agent behind it): a button that fails silently looks broken
+  return mode === "off" ? !(needs && p.action?.name !== "agent.focus") : mode === "needs" && !needs;
 };
 
 export default class Toast extends View {

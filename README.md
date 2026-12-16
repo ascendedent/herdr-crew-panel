@@ -9,9 +9,11 @@ Each agent has a name, a folder, a one-line "what it owns" and a continuation pr
 ## What you get
 
 - **The Crew panel** (`mods/crew`, `mods/crew-form`): agents by group with their status ("needs you", "update", working, idle), Go to, Open, hand off and restart, rename, retire, move to another group, a split view of 2 to 4 agents, and sound and pop-up settings.
+- **Drag a tab onto the terminal area** to split: a shadow shows where it will land. Layouts: two side by side or stacked, three columns, three rows, two and one, or a grid of four. Each terminal gets its name above it: drag the name to move it to another slot, drag it up to the tab bar or press its x to take it out; tabs not in the split stay in the bar to drag or click in; the Split view chip, or Off in the panel, goes back to tabs.
 - **Drag a tab onto a space** to move it there; the tab follows the pointer (`mods/crew-tabs`, `mods/crew-side`, `mods/crew-ghost`). An agent's tab takes its roster line and group with it.
 - **Several Herdr windows on the same agents** (`crew window`, `crew windows`): one window per group if you like. Go to, the Agents list and pop-ups show an agent in the window that already has its space up. On KDE you can also drop a dragged tab on another window.
 - **`crew`**: the script every button runs. `crew` alone lists its commands.
+- **Messages between agents of any kind** (`crew tell "<name>" "<message>"`): typed into the other agent's terminal by Herdr, stamped with who sent it and how to answer. Works for Codex, Grok or anything else in a tab, not only Claude.
 - **`/handoff` and `/crew`** commands for Claude Code, and the roster hook (`claude/`).
 
 ## Install
