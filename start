@@ -1,0 +1,21 @@
+#!/bin/bash -l
+# Start a NEW named Claude Code session seeded with its continuation prompt, and offer a fresh one when it ends.
+# Arg: the prompt id, or the session name (looked up in prompts/*.name). A session rewrites its own prompt with /handoff.
+# The roster is not appended here: the roster-sync hook gives it to every session and again when it changes.
+d="$(dirname "$0")/prompts"  # $0 is the data folder's start (a link to this file), so the prompts beside it
+id="$1"; [ -f "$d/$id.md" ] || id="$(basename "$(grep -lxF -- "$1" "$d"/*.name 2>/dev/null | head -1)" .name)"
+[ -f "$d/$id.md" ] || { echo "start: no prompt for '$1' in $d"; exec bash; }
+# Outside Herdr: keep the terminal's own tab title. Inside Herdr this setting would silence Claude's status reports.
+[ -n "${HC_TERMINAL_ID:-}" ] || export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1
+while :; do
+  name="$(cat "$d/$id.name")"  # read each time: the agent may have been renamed since this tab started
+  t0=$(date +%s)
+  claude -n "$name" "$(cat "$d/$id.md")"
+  [ "$(stat -c %Y "$d/$id.md")" -ge "$t0" ] ||
+    echo "WARNING: '$name' did not run /handoff this session. A fresh start would use its old handoff ($(date -r "$d/$id.md" '+%b %d %H:%M'))."
+  trap 'echo; exec bash' INT
+  read -rp "Enter = start a fresh '$name' from its handoff.  s + Enter (or Ctrl-C) = plain shell. " a || break
+  trap - INT
+  [ -z "$a" ] || break
+done
+exec bash

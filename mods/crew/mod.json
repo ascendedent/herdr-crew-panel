@@ -1,0 +1,1 @@
+{ "place": "right", "size": 320, "title": "Crew", "palette": [{ "title": "New crew agent", "command": "mod.open", "args": { "name": "crew-form" }, "words": "crew agent session add new" }] }

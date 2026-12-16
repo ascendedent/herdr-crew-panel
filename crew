@@ -1,0 +1,428 @@
+#!/bin/bash
+# crew: a roster of named Claude Code sessions in Herdr. Add, retire, rename, move or restart them; the Crew panel runs these same commands.
+# Nobody needs telling afterwards: the roster-sync hook shows every session the roster when it changes.
+set -euo pipefail
+HERE=$(dirname "$(readlink -f "$0")")  # this checkout: crew, start, mods/, layouts/, claude/
+# the data folder (prompts, roster, one .tabs file per group, start). It may be a symlink to wherever you keep it.
+N=$(readlink -f "${CREW_DATA:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-crew}"); P="$N/prompts"; R="$N/roster.md"
+
+die() { echo "crew: $*" >&2; exit 1; }
+windows() { for f in "$N"/*.tabs; do [ -e "$f" ] || continue; f=${f##*/}; f=${f#*-}; printf '%s ' "${f%.tabs}"; done; }
+usage() {
+  cat >&2 <<EOF
+crew init                                                  first run: data folder, launcher, Claude Code commands, mods
+crew list                      (a name can be the session name or its tab title)
+crew group <name>                                          a new group of agents (a Herdr space of that name)
+crew add "<name>" "<folder>" "<what it owns>" [group]      group: $(windows)
+crew retire "<name>"
+crew rename "<name>" "<new name>"                          one name everywhere: session, tab, roster, peers
+crew herdr "<name>"                                       open it as a tab in Herdr
+crew window [2-9]                                         another Herdr window on the same agents
+crew windows                                              one Herdr window per group, each on its own group
+crew move "<name>" <group>                               put an agent in another group (its Herdr tab moves, the session keeps running)
+crew sound on|needs|off                                    notification sounds in every window (needs = only when an agent needs you)
+crew popups all|needs|off                                  pop-up notifications in every window
+crew goto "<name>"                                        show an agent, in whichever window has its space up
+crew split 1x2|2x1|2x2 "<name>"... | off                   this window: 2 to 4 agents side by side
+crew rotate "<name>"                                      Herdr: /handoff, then a fresh session under the same name
+To change who handles what, edit $R (or use /crew in any session).
+EOF
+  exit 1
+}
+id_of() {  # by session name, else by tab title
+  local f; f=$(grep -lixF -- "$1" "$P"/*.name 2>/dev/null | head -1)
+  if [ -n "$f" ]; then basename "$f" .name; return; fi
+  f=$(grep -hiF -- "title: $1;;" "$N"/*.tabs 2>/dev/null | head -1); f=${f##*/start }
+  [ -n "$f" ] && [ -f "$P/$f.name" ] && echo "$f"
+}
+okname() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._:-]*$ ]] || die "a name may only use letters, digits, spaces and . _ : -"; }
+slug() { printf "%s" "$1" | tr "A-Z" "a-z" | tr -c "a-z0-9_-" "-" | tr -s "-" | sed "s/^-//; s/-$//" | cut -c1-32; }  # also a valid Herdr name
+# Herdr: the tab named after an agent. Prints "<tab id> <terminal address>" or nothing.
+htab() { herdr-app ls 2>/dev/null | jq -r --arg n "$1" '[.spaces[].tabs[]|select(.name==$n)][0]|select(.)|"\(.id) \(.terminals[0].terminal)"' 2>/dev/null; }
+hstatus() { hc get "$1" 2>/dev/null | jq -r '(.status|if type=="object" then .state else . end) // "idle"'; }
+# Names of live Claude sessions, from the files Claude keeps per running process (covers sessions renamed or started without -n).
+livenames() { local f p; for f in "$HOME"/.claude/sessions/*.json; do p=${f##*/}; p=${p%.json}; [ -d "/proc/$p" ] && printf "%s\0" "$f"; done | xargs -0 -r jq -r ".name // empty" 2>/dev/null; }
+running() { grep -qxF -- "$1" <<<"${LIVE-$(livenames)}"; }
+edit_roster() { local t; t=$(mktemp "$R.XXXX"); awk "$@" "$R" > "$t" && mv "$t" "$R"; }  # temp + mv: never a half-written roster
+
+# Herdr windows: each has its own settings folder (HERDR_APP_HOME); window 1 uses the default one.
+MAIN="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app"
+myhome() { echo "${HERDR_APP_HOME:-$MAIN}"; }
+homenum() { [ "$1" = "$MAIN" ] && echo 1 || echo "${1##*-}"; }
+openhomes() { local h; for h in "$MAIN" "$MAIN"-[2-9]; do [ -S "$h/herdr-app.sock" ] && HERDR_APP_HOME="$h" herdr-app ls >/dev/null 2>&1 && echo "$h"; done; }
+shown() { HERDR_APP_HOME="$1" herdr-app ls 2>/dev/null | jq -r '[.spaces[]|select(.active)][0].name // empty'; }  # the space a window shows
+raise() {  # bring a Herdr window to the front, by its settings folder
+  local p h w
+  for p in $(pgrep -x herdr-app); do
+    h=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^HERDR_APP_HOME=//p'); [ "${h:-$MAIN}" = "$1" ] || continue
+    for w in $(kdotool search --class herdr 2>/dev/null); do [ "$(kdotool getwindowpid "$w" 2>/dev/null)" = "$p" ] && kdotool windowactivate "$w" >/dev/null 2>&1 && return 0; done
+  done; return 0
+}
+
+# Herdr: move a running tab into another space, shown in a window or not. $1 terminal, $2 space id, $3 the tab's name ("" = unnamed).
+# Herdr has no command for it: detach the terminal from its tab, then label it for the space; Herdr adopts it there as a new tab.
+movetab() {
+  local new; new="tb$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  herdr-app do terminal.park "$(jq -cn --arg t "$1" '{terminal:$t}')" >/dev/null || die "could not detach its tab"
+  for _ in $(seq 20); do [ -z "$(hc get "$1" | jq -r '.labels["herdr.tab"] // empty')" ] && break; sleep 0.25; done  # park applies a moment later
+  hc label "$1" "herdr.space=$2" "herdr.tab=$new" >/dev/null || true
+  for _ in $(seq 20); do herdr-app ls | jq -e --arg i "$new" 'any(.spaces[].tabs[]; .id==$i)' >/dev/null && break; sleep 0.25; done
+  herdr-app ls | jq -e --arg i "$new" --arg s "$2" 'any(.spaces[]; .id==$s and any(.tabs[]; .id==$i))' >/dev/null \
+    || die "it is still running (terminal $1) but has no tab. In Herdr: find it under Agents and choose Keep as tab."
+  [ -z "$3" ] || herdr-app do tab.rename "$(jq -cn --arg i "$new" --arg n "$3" '{id:$i,name:$n}')" >/dev/null || true
+}
+
+[ -d "$P" ] || [ "${1:-}" = init ] || [ -z "${1:-}" ] || die "no crew data in $N yet. Run: crew init"
+
+case "${1:-}" in
+init)  # first run. Safe to run again: it never replaces a file that is already there.
+  mkdir -p "$P" "$HOME/.local/bin" "$HOME/.claude/commands"
+  [ -e "$N/start" ] || ln -s "$HERE/start" "$N/start"
+  [ -e "$HOME/.local/bin/crew" ] || ln -s "$HERE/crew" "$HOME/.local/bin/crew"
+  [ -f "$R" ] || cat > "$R" <<'EOF'
+## Peer sessions (message any of them by exact name with SendMessage; ListAgents shows who is up)
+Use these for cross-agent projects: ask the owner before touching their area, and reply to a message by copying its `from`.
+A peer that restarts keeps its name and picks up from its own handoff file, so keep messaging the same name. Before you are restarted, run `/handoff`. This list is shown to you again automatically whenever it changes; the newest copy wins.
+EOF
+  [ -n "$(windows)" ] || "$0" group main >/dev/null
+  for c in handoff crew; do [ -e "$HOME/.claude/commands/$c.md" ] || cp "$HERE/claude/commands/$c.md" "$HOME/.claude/commands/"; done
+  "$0" mods >/dev/null || true
+  cat <<EOF
+crew is set up. Data: $N
+Two steps are yours:
+1. In Herdr, switch to the Crew layout:  herdr-app do layout.switch --name crew
+2. Let every session see the roster. Add this to "hooks" in ~/.claude/settings.json:
+   "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "$HERE/claude/hooks/roster-sync.sh" }] }]
+Then add your first agent with "+ Agent" in the panel, or:  crew add "<name>" "<folder>" "<what it owns>"
+EOF
+  ;;
+
+group)  # crew group <name>: a new group. Its agents open in a Herdr space of that name, in capitals.
+  [ $# -eq 2 ] || usage
+  g=${2,,}; [[ "$g" =~ ^[a-z0-9][a-z0-9_]*$ ]] || die "a group name may only use letters, digits and _"
+  ! ls "$N"/*-"$g".tabs >/dev/null 2>&1 || die "there is already a group '$g'"
+  n=1; while ls "$N/$n"-*.tabs >/dev/null 2>&1; do n=$((n+1)); done
+  : > "$N/$n-$g.tabs"
+  printf '\nWindow "%s":\n' "${g^^}" >> "$R"
+  echo "added group '$g'." ;;
+
+list)
+  for f in "$P"/*.name; do [ -e "$f" ] || continue; printf '%-40s %s\n' "$(cat "$f")" "$(grep -h "start $(basename "$f" .name)\$" "$N"/*.tabs | sed 's/.*workdir: \(.*\);; command.*/\1/')"; done ;;
+
+add)
+  [ $# -ge 4 ] || usage
+  name=$2; owns=$4; win=${5:-}
+  okname "$name"
+  [[ "$owns" != *$'\n'* && "$owns" != *';;'* ]] || die "the 'owns' text must be one line without ;;"
+  folder=$(realpath -e -- "$3" 2>/dev/null) && [ -d "$folder" ] || die "folder does not exist: $3"
+  [ -z "$(id_of "$name")" ] || die "an agent named '$name' already exists"
+  id=$(slug "$name"); [ ! -e "$P/$id.md" ] || die "prompt id '$id' is taken"
+  if [ -z "$win" ]; then
+    t=$(grep -lF -- "workdir: $folder;;" "$N"/*.tabs | head -1) || true
+    [ -n "$t" ] || t=$(ls "$N"/*.tabs 2>/dev/null | head -1) || true  # no group uses this folder yet: the first group
+    [ -n "$t" ] || die "there is no group yet. Run: crew group <name>"
+  else
+    t=$(ls "$N"/*-"${win,,}".tabs 2>/dev/null | head -1) || true
+    [ -n "$t" ] || die "no group '$win'. Groups: $(windows)"
+  fi
+  w=${t##*/}; w=${w#*-}; w=${w%.tabs}
+  grep -qi "^Window \"$w\"" "$R" || die "roster.md has no 'Window \"$w\"' section"
+
+  printf '%s' "$name" > "$P/$id.name"
+  if [ -f "$N/template.md" ]; then  # your own first prompt for new agents: {name}, {folder} and {owns} are filled in
+    NAME=$name FOLDER=$folder OWNS=$owns perl -pe 's/\{name\}/$ENV{NAME}/g; s/\{folder\}/$ENV{FOLDER}/g; s/\{owns\}/$ENV{OWNS}/g' "$N/template.md" > "$P/$id.md"
+  else cat > "$P/$id.md" <<EOF
+You are $name, a new agent session, working in $folder.
+
+**You own:** $owns
+
+**Read first:** the CLAUDE.md files that apply to this folder and the memory index for it. Their rules are binding.
+
+**State:** new. Nothing is in progress.
+
+**Rules:** confirm with the user before any commit or push. Other Claude sessions may share this folder: stage only your own files by name, and message the owner (see the roster) before touching their area.
+
+**Next step:** state the folder and branch, confirm them with the user, and ask what they want first.
+EOF
+  fi
+  line="- \`$name\`: $owns (${folder/#$HOME/\~})"
+  edit_roster -v w="$w" -v line="$line" '
+    BEGIN { IGNORECASE = 1 }
+    tolower($0) ~ "^window \"" tolower(w) "\"" { insec = 1 }
+    insec && /^[[:space:]]*$/ { print line; insec = 0; done = 1 }
+    { print }
+    END { if (insec && !done) print line }'
+  echo "title: $name;; workdir: $folder;; command: $N/start $id" >> "$t"
+  echo "added '$name' to group '$w' and to the roster."
+  if herdr-app ls >/dev/null 2>&1; then exec "$0" herdr "$name"; fi
+  if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v konsole >/dev/null && setsid -f konsole --new-tab -p tabtitle="$name" --workdir "$folder" -e "$N/start" "$id" >/dev/null 2>&1; then
+    echo "opened a Konsole tab for it. If no tab appeared, run:"
+  else
+    echo "start it in a new tab with:"
+  fi
+  echo "  cd \"$folder\" && $N/start \"$name\"" ;;
+
+retire)
+  [ $# -eq 2 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  name=$(cat "$P/$id.name")
+  read -r tab term <<<"$(htab "$name")" || true
+  [ -z "${tab:-}" ] || herdr-app do tab.close "$(jq -cn --arg i "$tab" '{id:$i,confirmed:true}')" >/dev/null 2>&1 || true
+  mkdir -p "$P/retired"; mv "$P/$id.name" "$P/$id.md" "$P/retired/"
+  for t in "$N"/*.tabs; do grep -v -- "/start $id\$" "$t" > "$t.tmp" || true; mv "$t.tmp" "$t"; done
+  edit_roster -v n="- \`$name\`:" 'index($0, n) != 1 { print } END { print "Retired " strftime("%Y-%m-%d") ": `" substr(n, 4, length(n) - 5) "` (do not message it)." }'
+  echo "retired '$name'. Its prompt is in $P/retired/. A tab outside Herdr, if it has one, is yours to close."
+  m=$(grep -lF -- "$name" "$P"/*.md 2>/dev/null | xargs -r -n1 basename | sed 's/\.md$//' | while read -r i; do cat "$P/$i.name"; echo; done | paste -sd, -) || true
+  [ -z "$m" ] || echo "these agents' handoffs still mention it: $m" ;;
+
+rename)
+  [ $# -eq 3 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  old=$(cat "$P/$id.name"); new=$3; okname "$new"
+  [ "$old" != "$new" ] || die "that is already its name"
+  other=$(id_of "$new") || true; [ -z "$other" ] || [ "$other" = "$id" ] || die "the name '$new' is taken"
+  printf '%s' "$new" > "$P/$id.name.tmp" && mv "$P/$id.name.tmp" "$P/$id.name"
+  # Peers' handoffs: always fix `old` and "old"; fix the bare word only for machine-style names, so a name like "Editing" does not rewrite prose.
+  # only files that mention it, so other agents' handoff dates stay true
+  { grep -lF -- "$old" "$P"/*.md 2>/dev/null || true; } | while read -r f; do
+    OLD=$old NEW=$new perl -pi -e 's/`\Q$ENV{OLD}\E`/`$ENV{NEW}`/g; s/"\Q$ENV{OLD}\E"/"$ENV{NEW}"/g; s/(?<![\w-])\Q$ENV{OLD}\E(?![\w-])/$ENV{NEW}/g if $ENV{OLD} =~ /[-0-9]/' "$f"
+  done
+  OLD=$old NEW=$new perl -pi -e 's/^title: [^;]*;;/title: $ENV{NEW};;/ if m{/start \Q'"$id"'\E$}' "$N"/*.tabs
+  t=$(mktemp "$R.XXXX"); OLD=$old NEW=$new perl -pe 'if (index($_, "- `$ENV{OLD}`:") == 0) { chomp; s/^- `\Q$ENV{OLD}\E`/- `$ENV{NEW}`/; $_ .= " (was `$ENV{OLD}`)\n" } else { s/`\Q$ENV{OLD}\E`/`$ENV{NEW}`/g }' "$R" > "$t" && mv "$t" "$R"
+  echo "renamed '$old' to '$new' in its prompt, tab, the roster and peers' handoffs. Peers see the new roster on their next turn."
+  # its Herdr tab is renamed whether or not the session is live, so the Crew panel keeps matching it
+  read -r tab term <<<"$(htab "$old")" || true
+  [ -z "${tab:-}" ] || herdr-app do tab.rename "$(jq -cn --arg i "$tab" --arg n "$new" '{id:$i,name:$n}')" >/dev/null 2>&1 || true
+  if running "$old"; then
+    if [ -n "${term:-}" ] && hc send "$term" "/rename $new" >/dev/null 2>&1; then echo "it is live in Herdr: renamed its tab and sent it /rename."
+    else echo "its session still has the old name (it is busy or waiting on you). Type this in its tab:  /rename $new"; fi
+  fi
+  left=$({ grep -lF -- "$old" "$P"/*.md 2>/dev/null || true; } | wc -l)
+  [ "$left" -eq 0 ] || echo "$left handoff(s) still mention '$old' in plain prose; their next /handoff fixes that." ;;
+
+herdr)  # open an agent as a named tab in Herdr, in the space for its window group
+  [ $# -eq 2 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  name=$(cat "$P/$id.name")
+  ! running "$name" || die "'$name' is already running. Run /handoff in it and exit it first."
+  t=$(grep -l -- "/start $id\$" "$N"/*.tabs | head -1) || true; [ -n "$t" ] || die "no tab entry for '$name'"
+  dir=$(grep -h -- "/start $id\$" "$t" | head -1 | sed 's/.*workdir: \(.*\);; command.*/\1/')
+  [ -d "$dir" ] || die "no folder for '$name' in the .tabs files"
+  w=${t##*/}; w=${w#*-}; w=${w%.tabs}; space=${w^^}
+  argv=$(jq -cn --arg a "$N/start" --arg b "$id" '[$a,$b]')
+  herdr-app ls >/dev/null 2>&1 || die "the Herdr window is not open. Open Herdr (or run: crew window), then run this again."
+  sid=$(herdr-app ls | jq -r --arg n "$space" '[.spaces[]|select(.name==$n)][0].id // empty')
+  if [ -n "$sid" ]; then  # --focus false: never moves what the person is looking at
+    herdr-app do tab.new "$(jq -cn --arg n "$name" --arg s "$sid" --arg d "$dir" --argjson a "$argv" '{name:$n,space:$s,folder:$d,argv:$a,focus:false}')" >/dev/null || die "Herdr could not open the tab"
+  else
+    herdr-app do space.new "$(jq -cn --arg n "$space" --arg t "$name" --arg d "$dir" --argjson a "$argv" '{name:$n,tab:$t,folder:$d,argv:$a,focus:false}')" >/dev/null || die "Herdr could not open the space"
+  fi
+  echo "'$name' is starting in Herdr: space '$space', tab '$name'." ;;
+
+window)  # another Herdr window on the same agents, for a second screen
+  n=${2:-2}; [[ "$n" =~ ^[2-9]$ ]] || die "window number must be 2 to 9"
+  main="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app"; home="$main-$n"
+  [ -d "$main" ] || die "open Herdr once from the app menu first"
+  # each window needs its own settings folder; start it as a copy of the main one so it looks the same
+  [ -d "$home" ] || { mkdir "$home" && (cd "$main" && find . -maxdepth 1 -mindepth 1 ! -name '*.sock' ! -name telemetry ! -name 'window*.json' -exec cp -r {} "$home/" \;); }
+  "$0" mods >/dev/null 2>&1 || true
+  HERDR_APP_HOME="$home" setsid -f herdr-app >/dev/null 2>&1
+  echo "opening Herdr window $n (settings in $home)." ;;
+
+status)  # JSON for the Herdr panel
+  LIVE=$(livenames)  # one read for the whole list
+  for f in "$P"/*.name; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .name); name=$(cat "$f")
+    t=$(grep -l -- "/start $id\$" "$N"/*.tabs | head -1) || true; w=${t##*/}; w=${w#*-}; w=${w%.tabs}
+    dir=$(grep -h -- "/start $id\$" "$N"/*.tabs | head -1 | sed 's/.*workdir: \(.*\);; command.*/\1/') || true
+    owns=$(NAME=$name perl -ne 'if (index($_, "- `$ENV{NAME}`: ") == 0) { chomp; print substr($_, length($ENV{NAME}) + 6); exit }' "$R")
+    run=false; running "$name" && run=true
+    jq -cn --arg id "$id" --arg name "$name" --arg group "$w" --arg folder "$dir" --arg owns "$owns" \
+      --argjson handoff "$(stat -c %Y "$P/$id.md")" --argjson running "$run" '{id:$id,name:$name,group:$group,folder:$folder,owns:$owns,handoff:$handoff,running:$running}'
+  done | jq -cs --arg groups "$(windows)" --argjson where "$(for h in $(openhomes); do jq -cn --arg s "$(shown "$h")" --argjson n "$(homenum "$h")" '{s:$s,n:$n}'; done | jq -cs .)" --argjson me "$(homenum "$(myhome)")" --arg sound "$("$0" sound)" --arg popups "$("$0" popups)" \
+    '{groups:($groups|split(" ")|map(select(.!=""))),agents:.,where:$where,me:$me,sound:$sound,popups:$popups}' ;;
+
+rotate)  # Herdr only: the agent writes its handoff, exits, and a fresh session starts in the SAME tab under the same name
+  [ $# -eq 2 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  name=$(cat "$P/$id.name"); read -r tab term <<<"$(htab "$name")" || true
+  [ -n "${term:-}" ] || die "'$name' is not open in Herdr"
+  st=$(hstatus "$term"); [ "$st" != working ] && [ "$st" != blocked ] || die "'$name' is $st. Let it finish (or answer it) first."
+  before=$(stat -c %Y "$P/$id.md")
+  hc send "$term" "/handoff" >/dev/null || die "could not send /handoff to '$name'"
+  for _ in $(seq 72); do  # up to 6 minutes
+    sleep 5
+    [ "$(stat -c %Y "$P/$id.md")" -gt "$before" ] && [ "$(hstatus "$term")" != working ] && break
+  done
+  [ "$(stat -c %Y "$P/$id.md")" -gt "$before" ] || die "'$name' did not write its handoff, so nothing was restarted. Look at its tab."
+  hc send "$term" "/exit" >/dev/null || die "handoff is written, but '$name' would not exit. Exit it and press Enter in its tab."
+  for _ in $(seq 40); do running "$name" || break; sleep 0.5; done
+  ! running "$name" || die "handoff is written, but '$name' is still running. Exit it and press Enter in its tab."
+  # Leave the old launcher (it may predate a rename or a fix to start) and run the current one in the same tab.
+  sleep 1; hc send "$term" "s" >/dev/null && sleep 1 && hc send "$term" "exec '$N/start' '$id'" >/dev/null \
+    || die "handoff is written and '$name' exited. Press Enter in its tab to start the fresh one."
+  echo "'$name' handed off and restarted fresh in the same tab." ;;
+
+mods)  # copy the mods (and, once, the Crew layout) into every Herdr window's settings folder
+  for h in "${XDG_CONFIG_HOME:-$HOME/.config}"/herdr-app "${XDG_CONFIG_HOME:-$HOME/.config}"/herdr-app-[2-9]; do
+    [ -d "$h/mods" ] || continue
+    for m in "$HERE"/mods/*/; do m=${m%/}; mkdir -p "$h/mods/${m##*/}" && cp "$m"/* "$h/mods/${m##*/}/"; done
+    [ -f "$h/layouts/crew.json" ] || cp "$HERE/layouts/crew.json" "$h/layouts/"  # the layout that carries the panel
+    # tabs and Spaces list: our copies (drag a tab onto a space), in place of Herdr's sheet-tabs and sheet-side
+    sed -i 's/"mod": "sheet-side"/"mod": "crew-side"/; s/"mod": "sheet-tabs"/"mod": "crew-tabs"/' "$h/layouts/crew.json"
+    echo "installed in $h"
+  done ;;
+
+windows)  # one Herdr window per group, each showing its own group's space (window 1 = first group, and so on)
+  main="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app"; i=0
+  for g in $(windows); do
+    i=$((i+1)); home=$main; [ $i -eq 1 ] || home="$main-$i"
+    if ! HERDR_APP_HOME="$home" herdr-app ls >/dev/null 2>&1; then
+      [ $i -eq 1 ] && die "open Herdr from the app menu first"
+      "$0" window $i >/dev/null; for _ in $(seq 20); do HERDR_APP_HOME="$home" herdr-app ls >/dev/null 2>&1 && break; sleep 0.5; done
+    fi
+    sid=$(HERDR_APP_HOME="$home" herdr-app ls 2>/dev/null | jq -r --arg n "${g^^}" '[.spaces[]|select(.name==$n)][0].id // empty')
+    if [ -n "$sid" ]; then HERDR_APP_HOME="$home" herdr-app do space.select "$(jq -cn --arg i "$sid" '{id:$i}')" >/dev/null 2>&1 && echo "window $i shows ${g^^}"
+    else echo "window $i is open; ${g^^} has no agents in Herdr yet"; fi
+  done ;;
+
+goto)  # show an agent (by name or terminal address) in the window that already has its space up (else in this window), and bring that window forward
+  [ $# -eq 2 ] || usage
+  me=$(myhome); target=
+  read -r space sid tab term <<<"$(HERDR_APP_HOME="$me" herdr-app ls 2>/dev/null | jq -r --arg n "$2" '[.spaces[]|. as $s|.tabs[]|select(.name==$n or .terminals[0].terminal==$n)|"\($s.name) \($s.id) \(.id) \(.terminals[0].terminal)"][0] // empty')" || true
+  [ -n "${tab:-}" ] || die "'$2' is not open in Herdr"
+  if [ "$(shown "$me")" = "$space" ]; then target=$me
+  else for h in $(openhomes); do [ "$(shown "$h")" = "$space" ] && { target=$h; break; }; done; fi
+  target=${target:-$me}
+  export HERDR_APP_HOME="$target"
+  herdr-app do space.select "$(jq -cn --arg i "$sid" '{id:$i}')" >/dev/null 2>&1 || true
+  herdr-app do tab.select "$(jq -cn --arg i "$tab" '{id:$i}')" >/dev/null 2>&1 || die "could not show '$2'"
+  herdr-app do pane.focus "$(jq -cn --arg t "$term" '{terminal:$t}')" >/dev/null 2>&1 || true
+  [ "$target" = "$me" ] || { raise "$target"; echo "'$2' is in window $(homenum "$target")."; } ;;
+
+split)  # this window only: show 2 to 4 agents at once. crew split 1x2|2x1|2x2 "<name>"...   crew split off
+  shape=${2:-}; me=$(myhome); export HERDR_APP_HOME="$me"
+  lay=$(herdr-app status 2>/dev/null | jq -r '.layout // empty'); f="$me/layouts/$lay.json"
+  [ "$lay" = crew ] && [ -f "$f" ] || die "this window is on the '$lay' layout. Switch it to 'crew' (Ctrl+Shift+L) first."
+  case "$shape" in off) max=0 ;; 1x2|2x1) max=2 ;; 2x2) max=4 ;; *) die "shape must be 1x2, 2x1, 2x2 or off" ;; esac
+  shift 2; terms='[]'
+  if [ $max -gt 0 ]; then
+    [ $# -ge 2 ] || die "pick at least 2 agents"
+    for n in "$@"; do
+      read -r _ term <<<"$(htab "$n")" || true; [ -n "${term:-}" ] || die "'$n' is not open in Herdr"
+      terms=$(jq -c --arg t "$term" '. + [$t]' <<<"$terms")
+    done
+    terms=$(jq -c --argjson m $max '.[0:$m]' <<<"$terms")
+  fi
+  # the normal tab view ("main") is hidden while a grid of the chosen terminals ("crew-split") takes its place
+  new=$(jq --argjson t "$terms" --arg shape "$shape" '
+    def cell($i): {id:"crew-split-\($i)",type:"block",content:{terminal:$t[$i]}};
+    def line($k;$ids;$ix): {id:"crew-split-\($ix)",type:$k,children:$ids,divider:{width:1,color:"border"}};
+    ($t|length) as $n
+    | (if $n == 0 then null
+       elif $shape == "1x2" then line("row";[cell(0),cell(1)];"g")
+       elif $shape == "2x1" then line("column";[cell(0),cell(1)];"g")
+       else line("column";[line("row";[cell(0),cell(1)];"a"), line("row";[range(2;$n)|cell(.)];"b")];"g") end) as $grid
+    | walk(if type=="object" and .id=="sheet" then
+        .children |= ([.[]|select((.id//"")|startswith("crew-split")|not)]
+          | map(if .id=="main" then (if $grid then .hidden=true else del(.hidden) end) else . end)
+          | if $grid then [.[0], ($grid|.id="crew-split")] + .[1:] else . end)
+      else . end)' "$f") || die "could not read the layout"
+  herdr-app do layout.set "$(jq -cn --argjson l "$new" '{layout:$l}')" >/dev/null || die "Herdr refused the layout"
+  [ $max -eq 0 ] && echo "back to one agent at a time." || echo "showing $(jq length <<<"$terms") agents ($shape)." ;;
+
+move)  # put an agent in another group: its files, its roster line and, if it is open in Herdr, its tab (the session keeps running)
+  [ $# -eq 3 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  name=$(cat "$P/$id.name")
+  to=$(ls "$N"/*-"${3,,}".tabs 2>/dev/null | head -1) || true; [ -n "$to" ] || die "no group '$3'. Groups: $(windows)"
+  from=$(grep -l -- "/start $id\$" "$N"/*.tabs | head -1) || true; [ -n "$from" ] || die "no tab entry for '$name'"
+  w=${to##*/}; w=${w#*-}; w=${w%.tabs}; space=${w^^}
+  if [ "$from" != "$to" ]; then
+    grep -qi "^Window \"$w\"" "$R" || die "roster.md has no 'Window \"$w\"' section"
+    line=$(grep -h -- "/start $id\$" "$from" | head -1)
+    grep -v -- "/start $id\$" "$from" > "$from.tmp" || true; mv "$from.tmp" "$from"; echo "$line" >> "$to"
+    rl=$(NAME=$name perl -ne 'print if index($_, "- `$ENV{NAME}`:") == 0' "$R" | head -1)
+    if [ -n "$rl" ]; then
+      edit_roster -v n="- \`$name\`:" 'index($0, n) != 1'
+      edit_roster -v w="$w" -v line="$rl" '
+        tolower($0) ~ "^window \"" tolower(w) "\"" { insec = 1 }
+        insec && /^[[:space:]]*$/ { print line; insec = 0; done = 1 }
+        { print }
+        END { if (insec && !done) print line }'
+    fi
+  fi
+  echo "'$name' is now in group '$w' (files and roster)."
+  me=$(myhome)
+  read -r cur tab term <<<"$(HERDR_APP_HOME="$me" herdr-app ls 2>/dev/null | jq -r --arg n "$name" '[.spaces[]|. as $s|.tabs[]|select(.name==$n)|"\($s.name) \(.id) \(.terminals[0].terminal)"][0] // empty')" || true
+  [ -n "${term:-}" ] || { echo "it has no tab in Herdr right now, so there was no tab to move."; exit 0; }
+  [ "$cur" != "$space" ] || { echo "its tab is already in the $space space."; exit 0; }
+  sid=$(HERDR_APP_HOME="$me" herdr-app ls | jq -r --arg n "$space" '[.spaces[]|select(.name==$n)][0].id // empty')
+  [ -n "$sid" ] || { echo "the $space space has no tabs in Herdr yet, so its tab stays where it is until it is restarted there."; exit 0; }
+  export HERDR_APP_HOME="$me"
+  movetab "$term" "$sid" "$name"
+  for _ in $(seq 10); do [ -n "$(htab "$name")" ] && break; sleep 0.5; done  # until the renamed tab is visible, so a following command finds it
+  echo "its tab moved to the $space space; the session kept running." ;;
+
+tab)  # crew tab <tab id> <space id>: a tab dropped on a space in Herdr (crew-side) moves there. An agent's tab goes through `move`, so its files and roster follow.
+  [ $# -eq 3 ] || usage
+  IFS=$'\t' read -r from name n term to <<<"$(herdr-app ls | jq -r --arg t "$2" --arg s "$3" '([.spaces[]|select(.id==$s)][0].name // "") as $to | [.spaces[]|. as $sp|.tabs[]|select(.id==$t)|[$sp.id, .name, (.terminals|length), .terminals[0].terminal, $to]][0] // empty | @tsv')" || true
+  [ -n "${term:-}" ] || die "that tab is gone"
+  [ -n "$to" ] || die "that space is gone"
+  [ "$from" != "$3" ] || { echo "it is already there."; exit 0; }
+  if [ -n "$(id_of "$name")" ] && ls "$N"/*-"${to,,}".tabs >/dev/null 2>&1; then exec "$0" move "$name" "${to,,}"; fi
+  [ "$n" = 1 ] || die "a split tab cannot be moved yet (it would lose its split)"
+  [[ "$name" =~ ^[0-9]+$ ]] && name=  # Herdr's own numbering, not a name
+  movetab "$term" "$3" "$name"
+  echo "moved to the $to space; it kept running." ;;
+
+tabdrop)  # crew tabdrop <tab id>: a tab let go over ANOTHER Herdr window moves to the space that window shows. Says nothing when it was let go anywhere else.
+  [ $# -eq 2 ] || usage
+  # shortcut: KDE only (kdotool names the window under the pointer); elsewhere this quietly does nothing. Upgrade when Herdr can drag between windows itself.
+  w=$(kdotool getmouselocation --shell 2>/dev/null | sed -n 's/^WINDOW=//p') || true
+  p=$(kdotool getwindowpid "${w:-}" 2>/dev/null) || true
+  [ -n "${p:-}" ] && [ "$(cat "/proc/$p/comm" 2>/dev/null)" = herdr-app ] || exit 0
+  h=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^HERDR_APP_HOME=//p'); h=${h:-$MAIN}
+  [ "$h" != "$(myhome)" ] || exit 0
+  sid=$(HERDR_APP_HOME="$h" herdr-app ls 2>/dev/null | jq -r '[.spaces[]|select(.active)][0].id // empty'); [ -n "$sid" ] || exit 0
+  exec "$0" tab "$2" "$sid" ;;
+
+sound)  # notification sounds for every Herdr window at once: on | needs (only when an agent needs you) | off | (nothing: show)
+  silent="$MAIN/crew-silent.mp3"
+  state() { jq -r --arg s "$silent" 'if .sounds.enabled == false then "off" elif .sounds.done == $s then "needs" else "on" end' "$MAIN/settings.json" 2>/dev/null || echo on; }
+  case "${2:-}" in
+  "") state; exit 0 ;;
+  on|needs|off) ;;
+  *) die "sound takes on, needs or off" ;;
+  esac
+  if [ "$2" = needs ] && [ ! -s "$silent" ]; then
+    ffmpeg -loglevel error -f lavfi -i anullsrc=r=44100:cl=mono -t 0.2 -q:a 9 -y "$silent" || die "could not make the silent sound file (needs ffmpeg)"
+  fi
+  # Every window plays its own copy of each sound, so only window 1 is left audible; the rest are muted.
+  for h in "$MAIN" "$MAIN"-[2-9]; do
+    [ -f "$h/settings.json" ] || continue
+    on=false; [ "$2" != off ] && [ "$h" = "$MAIN" ] && on=true
+    t=$(mktemp "$h/settings.json.XXXX")
+    jq --argjson on "$on" --arg mode "$2" --arg s "$silent" '.sounds = ((.sounds // {}) | .enabled = $on | if $mode == "needs" then .done = $s elif .done == $s then del(.done) else . end)' "$h/settings.json" > "$t" && mv "$t" "$h/settings.json"
+  done
+  case "$2" in on) echo "sound on (played once, by window 1)." ;; needs) echo "sound only when an agent needs you; updates are silent." ;; off) echo "sound off in every window." ;; esac ;;
+
+popups)  # pop-up notifications in every Herdr window: all | needs (only when an agent needs you) | off | (nothing: show)
+  f="$MAIN/crew-popups"
+  case "${2:-}" in
+  "") cat "$f" 2>/dev/null || echo all; exit 0 ;;
+  all|needs|off) ;;
+  *) die "popups takes all, needs or off" ;;
+  esac
+  printf '%s\n' "$2" > "$f.tmp" && mv "$f.tmp" "$f"
+  # each window's crew layout must name crew-toast as the mod that draws pop-ups; the Crew panel passes the mode on to it
+  for h in $(openhomes); do
+    l="$h/layouts/crew.json"; [ -f "$l" ] || continue
+    [ "$(jq -r '.toast // empty' "$l")" = crew-toast ] && continue
+    HERDR_APP_HOME="$h" herdr-app do layout.set "$(jq -c '{layout:(.toast="crew-toast")}' "$l")" >/dev/null 2>&1 || echo "window $(homenum "$h") is not on the crew layout, so its pop-ups are unchanged."
+  done
+  case "$2" in all) echo "pop-ups on." ;; needs) echo "pop-ups only when an agent needs you (other windows follow within 20 seconds)." ;; off) echo "pop-ups off (other windows follow within 20 seconds)." ;; esac ;;
+
+*) usage ;;
+esac

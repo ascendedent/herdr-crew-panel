@@ -1,0 +1,8 @@
+herdr-crew
+
+mods/crew-tabs, mods/crew-side and mods/crew-toast are modified copies of the
+`sheet-tabs`, `sheet-side` and `toast` mods shipped with Herdr 0.1.21, and
+layouts/crew.json is a modified copy of its `main` layout
+(https://github.com/herdrdev/herdr-app, Apache License 2.0). The changes in the
+mods are the lines marked `crew:` in the code; the layout adds the Crew panel
+block, the two mod names and the toast mod.

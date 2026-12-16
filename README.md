@@ -1,0 +1,52 @@
+# herdr-crew
+
+A crew of named Claude Code sessions in [Herdr](https://herdr.dev), with a panel to run them.
+
+Each agent has a name, a folder, a one-line "what it owns" and a continuation prompt. An agent rewrites its own prompt with `/handoff`; a fresh session then starts from it under the same name, so other agents keep messaging the same name. A roster says who handles what, and a hook shows it to every session whenever it changes.
+
+![The Crew panel](preview.png)
+
+## What you get
+
+- **The Crew panel** (`mods/crew`, `mods/crew-form`): agents by group with their status ("needs you", "update", working, idle), Go to, Open, hand off and restart, rename, retire, move to another group, a split view of 2 to 4 agents, and sound and pop-up settings.
+- **Drag a tab onto a space** to move it there; the tab follows the pointer (`mods/crew-tabs`, `mods/crew-side`, `mods/crew-ghost`). An agent's tab takes its roster line and group with it.
+- **Several Herdr windows on the same agents** (`crew window`, `crew windows`): one window per group if you like. Go to, the Agents list and pop-ups show an agent in the window that already has its space up. On KDE you can also drop a dragged tab on another window.
+- **`crew`**: the script every button runs. `crew` alone lists its commands.
+- **`/handoff` and `/crew`** commands for Claude Code, and the roster hook (`claude/`).
+
+## Install
+
+Needs Herdr 0.1.21 or later, Claude Code, `jq` and `perl`, on Linux.
+
+```sh
+git clone https://github.com/ascendedent/herdr-crew-panel ~/herdr-crew
+~/herdr-crew/crew init
+```
+
+`init` makes the data folder (`~/.config/herdr-crew`), links `crew` into `~/.local/bin`, copies `/handoff` and `/crew` into `~/.claude/commands` (never over a file you already have) and installs the mods and the Crew layout. It then prints the two steps that are yours: switch Herdr to the Crew layout, and add the roster hook to `~/.claude/settings.json`.
+
+Then press **+ Agent** in the panel, or:
+
+```sh
+crew group web                                    # another group, if you want one
+crew add "Site copy" ~/code/site "marketing pages and copy" web
+```
+
+After pulling a new version, run `crew mods`.
+
+## Your data
+
+`~/.config/herdr-crew` holds `prompts/<id>.md` and `.name` per agent, `roster.md`, one `N-<group>.tabs` file per group and `start`, the launcher. It may be a symlink to wherever you keep it. A `template.md` there replaces the first prompt new agents get; `{name}`, `{folder}` and `{owns}` are filled in.
+
+## Limits
+
+- Linux only, and Claude Code only: it reads Claude's session files to tell which agents are live.
+- Each extra Herdr window is a second copy of the app with its own settings folder (`~/.config/herdr-app-2`, ...). Herdr has no multi-window mode of its own yet.
+- Bringing another window to the front and dropping a tab on another window need KDE's `kdotool`. Elsewhere those two quietly do nothing.
+- The "needs me only" sound setting needs `ffmpeg`.
+- `crew-tabs`, `crew-side` and `crew-toast` are copies of Herdr's own mods and do not follow its updates.
+- A split tab cannot be dragged to another space.
+
+Only the drag and drop, without the crew: [herdr-tab-drag](https://github.com/ascendedent/herdr-tab-drag).
+
+Apache-2.0. Three of the mods are modified copies of Herdr's own; see [NOTICE](NOTICE).
