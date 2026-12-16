@@ -127,6 +127,7 @@ export default class Crew extends View {
 
       const detail = v_flex().px(10).pb(8).pl(26).gap(6).text_size(11.5).text_color(t.muted)
         .child(div().child(row.owns || "No roster line yet."))
+        .when(Boolean(row.app) && row.app !== "claude", (el) => el.child(div().text_color(t.dim).child(`Runs ${row.app[0].toUpperCase() + row.app.slice(1)}. Other agents message it with crew tell.`)))
         .child(div().text_color(t.dim).child(`Handoff written ${age(row.handoff)} ago`));
       if (where === "konsole") detail.child(div().text_color(t.dim).child("Live in a terminal outside Herdr. Run /handoff there and exit it, then press Open here."));
       const actions = h_flex().gap(6).pt(2);

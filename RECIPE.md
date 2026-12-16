@@ -57,6 +57,7 @@ Herdr's default window with a panel on the right that runs a crew of named Claud
 ## Done when
 
 - `crew init` on a machine with no data makes the folder, one group `main`, and installs the mods and layout; `herdr-app status` shows no errors after switching to the `crew` layout.
+- An agent's program is the file `prompts/<id>.app` (`codex` or `grok`; none means Claude Code). `start` runs that program with the handoff as its first prompt. Codex and Grok get no Claude Code hooks or commands, so `crew add` appends a section to their prompt: where the roster is, how to use `crew tell`, and how to hand off (rewrite the prompt file, or leave `.crew-handoff-<id>.md` in the working folder when the program may not write outside it; `start` and `crew rotate` move it into place). `crew rotate` asks them in words, waits for the new handoff, closes the tab and opens a fresh one. Codex is started with `--sandbox workspace-write --add-dir <prompts folder>`: in a folder it does not trust it is otherwise read-only and refuses `--add-dir`.
 - `crew add` opens a tab named after the agent in its group's space, and the panel lists it under its group within a few seconds.
 - Dragging an agent's tab onto another group's space moves the tab, its line in `roster.md` and its line between the `.tabs` files.
 - `crew rename`, `crew move`, `crew split 1x2 <a> <b>`, `crew split off` and `crew retire` each do what their line in `crew` (run with no arguments) says.

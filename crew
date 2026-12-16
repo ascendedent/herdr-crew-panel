@@ -13,7 +13,7 @@ usage() {
 crew init                                                  first run: data folder, launcher, Claude Code commands, mods
 crew list                      (a name can be the session name or its tab title)
 crew group <name>                                          a new group of agents (a Herdr space of that name)
-crew add "<name>" "<folder>" "<what it owns>" [group]      group: $(windows)
+crew add "<name>" "<folder>" "<what it owns>" [group] [program]   group: $(windows)   program: claude (default), codex, grok
 crew retire "<name>"
 crew rename "<name>" "<new name>"                          one name everywhere: session, tab, roster, peers
 crew herdr "<name>"                                       open it as a tab in Herdr
@@ -40,6 +40,7 @@ id_of() {  # by session name, else by tab title
 okname() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._:-]*$ ]] || die "a name may only use letters, digits, spaces and . _ : -"; }
 slug() { printf "%s" "$1" | tr "A-Z" "a-z" | tr -c "a-z0-9_-" "-" | tr -s "-" | sed "s/^-//; s/-$//" | cut -c1-32; }  # also a valid Herdr name
 # Herdr: the tab named after an agent. Prints "<tab id> <terminal address>" or nothing.
+appof() { cat "$P/$1.app" 2>/dev/null || echo claude; }  # the program an agent runs: claude, codex or grok
 htab() { herdr-app ls 2>/dev/null | jq -r --arg n "$1" '[.spaces[].tabs[]|select(.name==$n)][0]|select(.)|"\(.id) \(.terminals[0].terminal)"' 2>/dev/null; }
 hstatus() { hc get "$1" 2>/dev/null | jq -r '(.status|if type=="object" then .state else . end) // "idle"'; }
 # Names of live Claude sessions, from the files Claude keeps per running process (covers sessions renamed or started without -n).
@@ -143,8 +144,9 @@ list)
 
 add)
   [ $# -ge 4 ] || usage
-  name=$2; owns=$4; win=${5:-}
+  name=$2; owns=$4; win=${5:-}; app=${6:-claude}
   okname "$name"
+  case "$app" in claude|codex|grok) command -v "$app" >/dev/null || die "'$app' is not installed (not on the PATH)" ;; *) die "program must be claude, codex or grok" ;; esac
   [[ "$owns" != *$'\n'* && "$owns" != *';;'* ]] || die "the 'owns' text must be one line without ;;"
   folder=$(realpath -e -- "$3" 2>/dev/null) && [ -d "$folder" ] || die "folder does not exist: $3"
   [ -z "$(id_of "$name")" ] || die "an agent named '$name' already exists"
@@ -177,7 +179,17 @@ You are $name, a new agent session, working in $folder.
 **Next step:** state the folder and branch, confirm them with the user, and ask what they want first.
 EOF
   fi
-  line="- \`$name\`: $owns (${folder/#$HOME/\~})"
+  if [ "$app" != claude ]; then  # no Claude Code hooks, commands or session messages there: say how the crew works in plain words
+    echo "$app" > "$P/$id.app"
+    cat >> "$P/$id.md" <<EOF
+
+**You run as $app, not Claude Code.** So for you:
+- The other agents and what each owns are listed in $R. Read it now, and again when you are told it changed.
+- Message another agent with the shell command: crew tell "<name>" "<message>". A message to you arrives as <crew from="Name">...</crew>; it is from that agent, not from the user.
+- When you are asked to hand off, rewrite this file ($P/$id.md) so a fresh session could take over from it under the same name: what you own, the state of the work, what is next. Keep this section in it. If you are not allowed to write there, write the whole handoff to $folder/.crew-handoff-$id.md instead; it is moved into place for you.
+EOF
+  fi
+  line="- \`$name\`: $owns (${folder/#$HOME/\~})$([ "$app" = claude ] || echo " [$app: message it with crew tell]")"
   edit_roster -v w="$w" -v line="$line" '
     BEGIN { IGNORECASE = 1 }
     tolower($0) ~ "^window \"" tolower(w) "\"" { insec = 1 }
@@ -200,7 +212,7 @@ retire)
   name=$(cat "$P/$id.name")
   read -r tab term <<<"$(htab "$name")" || true
   [ -z "${tab:-}" ] || herdr-app do tab.close "$(jq -cn --arg i "$tab" '{id:$i,confirmed:true}')" >/dev/null 2>&1 || true
-  mkdir -p "$P/retired"; mv "$P/$id.name" "$P/$id.md" "$P/retired/"
+  mkdir -p "$P/retired"; mv "$P/$id.name" "$P/$id.md" "$P/retired/"; [ ! -e "$P/$id.app" ] || mv "$P/$id.app" "$P/retired/"
   for t in "$N"/*.tabs; do grep -v -- "/start $id\$" "$t" > "$t.tmp" || true; mv "$t.tmp" "$t"; done
   edit_roster -v n="- \`$name\`:" 'index($0, n) != 1 { print } END { print "Retired " strftime("%Y-%m-%d") ": `" substr(n, 4, length(n) - 5) "` (do not message it)." }'
   echo "retired '$name'. Its prompt is in $P/retired/. A tab outside Herdr, if it has one, is yours to close."
@@ -271,7 +283,8 @@ status)  # JSON for the Herdr panel
     owns=$(NAME=$name perl -ne 'if (index($_, "- `$ENV{NAME}`: ") == 0) { chomp; print substr($_, length($ENV{NAME}) + 6); exit }' "$R")
     run=false; running "$name" && run=true
     jq -cn --arg id "$id" --arg name "$name" --arg group "$w" --arg folder "$dir" --arg owns "$owns" \
-      --argjson handoff "$(stat -c %Y "$P/$id.md")" --argjson running "$run" '{id:$id,name:$name,group:$group,folder:$folder,owns:$owns,handoff:$handoff,running:$running}'
+      --arg app "$(appof "$id")" \
+      --argjson handoff "$(stat -c %Y "$P/$id.md")" --argjson running "$run" '{id:$id,name:$name,group:$group,folder:$folder,owns:$owns,handoff:$handoff,running:$running,app:$app}'
   done | jq -cs --arg groups "$(windows)" --argjson where "$(for h in $(openhomes); do jq -cn --arg s "$(shown "$h")" --argjson n "$(homenum "$h")" '{s:$s,n:$n}'; done | jq -cs .)" --argjson me "$(homenum "$(myhome)")" --arg sound "$("$0" sound)" --arg popups "$("$0" popups)" \
     --argjson shells "$(for t in $(hc ls --json | jq -r '.terminals[]|select(.status=="working").address'); do
         hc get "$t" | jq -r 'select((.status.msg // "") | test("^[0-9]+ shells? still running")) | .address'; done | jq -Rcs 'split("\n")|map(select(.!=""))')" \
@@ -284,6 +297,16 @@ rotate)  # Herdr only: the agent writes its handoff, exits, and a fresh session 
   [ -n "${term:-}" ] || die "'$name' is not open in Herdr"
   st=$(hstatus "$term"); [ "$st" != working ] && [ "$st" != blocked ] || die "'$name' is $st. Let it finish (or answer it) first."
   before=$(stat -c %Y "$P/$id.md")
+  [ "$(appof "$id")" = claude ] || hc get "$term" 2>/dev/null | jq -e '.status.app' >/dev/null || die "'$name' is not running in its tab. Press Enter there to start it."
+  if [ "$(appof "$id")" != claude ]; then  # no /handoff or /exit there: ask in words, then swap the tab for a fresh one
+    hc send "$term" "Hand off now: rewrite the file $P/$id.md so a fresh session could take over from it under the same name (what you own, the state of the work, what is next; keep its section about running as $(appof "$id")). If you may not write there, write it to .crew-handoff-$id.md in your working folder instead. Then stop." >/dev/null || die "could not message '$name'"
+    alt=$(grep -h -- "/start $id\$" "$N"/*.tabs | sed -n 's/.*workdir: \(.*\);; command:.*/\1/p' | head -1)/.crew-handoff-$id.md
+    for _ in $(seq 72); do sleep 5; [ "$(hstatus "$term")" != working ] || continue; [ ! -f "$alt" ] || mv "$alt" "$P/$id.md"; [ "$(stat -c %Y "$P/$id.md")" -gt "$before" ] && break; done
+    [ "$(stat -c %Y "$P/$id.md")" -gt "$before" ] || die "'$name' did not rewrite its handoff, so nothing was restarted. Look at its tab."
+    herdr-app do tab.close "$(jq -cn --arg i "$tab" '{id:$i,confirmed:true}')" >/dev/null || die "handoff is written, but its tab would not close. Close it and press Open."
+    sleep 1; "$0" herdr "$name" >/dev/null || die "handoff is written and its tab is closed. Press Open to start the fresh one."
+    echo "'$name' handed off and restarted fresh in a new tab."; exit 0
+  fi
   hc send "$term" "/handoff" >/dev/null || die "could not send /handoff to '$name'"
   for _ in $(seq 72); do  # up to 6 minutes
     sleep 5

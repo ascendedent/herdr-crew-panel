@@ -8,7 +8,7 @@ Files are in `~/.config/herdr-crew/` (NEW). `roster.md` is the single source of 
 
 Read `roster.md` first. If the request leaves out something you need (which agent, folder or group), ask the user with AskUserQuestion. Change only what was asked for.
 
-- **Add an agent:** run `crew add "<name>" "<folder>" "<what it owns>" [group]`. It checks the name, writes the prompt, roster line and tab entry, and opens the tab. Then add any rules the user gave for the role to `NEW/prompts/<id>.md`. Never create these files by hand.
+- **Add an agent:** run `crew add "<name>" "<folder>" "<what it owns>" [group] [claude|codex|grok]`. It checks the name, writes the prompt, roster line and tab entry, and opens the tab. Then add any rules the user gave for the role to `NEW/prompts/<id>.md`. Never create these files by hand.
 - **Retire an agent:** run `crew retire "<name>"`. If it lists agents whose handoffs still mention the name, fix those lines in their `NEW/prompts/<id>.md`.
 - **Move or change responsibilities:** edit the roster lines of the agents involved. Then, in each involved agent's `NEW/prompts/<id>.md` (find the id with `grep -lxF -- "<name>" NEW/prompts/*.name`), fix only the ownership and coordination lines. Leave rules and state alone.
 - **Rename:** run `crew rename "<name>" "<new name>"`. It changes the session name, tab title, roster line and peers' handoffs in one go. If it says the agent is live under the old name, tell the user to type `/rename <new name>` in that agent.

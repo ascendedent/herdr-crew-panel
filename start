@@ -1,5 +1,5 @@
 #!/bin/bash -l
-# Start a NEW named Claude Code session seeded with its continuation prompt, and offer a fresh one when it ends.
+# Start a NEW named agent session (Claude Code, Codex or Grok) seeded with its continuation prompt, and offer a fresh one when it ends.
 # Arg: the prompt id, or the session name (looked up in prompts/*.name). A session rewrites its own prompt with /handoff.
 # The roster is not appended here: the roster-sync hook gives it to every session and again when it changes.
 d="$(dirname "$0")/prompts"  # $0 is the data folder's start (a link to this file), so the prompts beside it
@@ -8,11 +8,16 @@ id="$1"; [ -f "$d/$id.md" ] || id="$(basename "$(grep -lxF -- "$1" "$d"/*.name 2
 # Outside Herdr: keep the terminal's own tab title. Inside Herdr this setting would silence Claude's status reports.
 [ -n "${HC_TERMINAL_ID:-}" ] || export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1
 while :; do
+  [ ! -f ".crew-handoff-$id.md" ] || mv ".crew-handoff-$id.md" "$d/$id.md"  # a handoff left here by an agent that may not write outside its folder
   name="$(cat "$d/$id.name")"  # read each time: the agent may have been renamed since this tab started
   t0=$(date +%s)
-  claude -n "$name" "$(cat "$d/$id.md")"
+  case "$(cat "$d/$id.app" 2>/dev/null)" in  # the program this agent runs (crew add ... <program>); none = Claude Code
+    codex) codex --sandbox workspace-write --add-dir "$d" "$(cat "$d/$id.md")" ;;  # may write its folder and its handoff; without the sandbox flag an untrusted folder is read-only and --add-dir is refused
+    grok) grok --add-dir "$d" "$(cat "$d/$id.md")" ;;  # so it may rewrite its own handoff
+    *) claude -n "$name" "$(cat "$d/$id.md")" ;;
+  esac
   [ "$(stat -c %Y "$d/$id.md")" -ge "$t0" ] ||
-    echo "WARNING: '$name' did not run /handoff this session. A fresh start would use its old handoff ($(date -r "$d/$id.md" '+%b %d %H:%M'))."
+    echo "WARNING: '$name' did not rewrite its handoff this session. A fresh start would use its old handoff ($(date -r "$d/$id.md" '+%b %d %H:%M'))."
   trap 'echo; exec bash' INT
   read -rp "Enter = start a fresh '$name' from its handoff.  s + Enter (or Ctrl-C) = plain shell. " a || break
   trap - INT

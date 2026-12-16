@@ -19,7 +19,9 @@ export default class CrewForm extends View {
     this.working = false;
     this.name = InputState.new({ value: this.mode === "rename" ? this.old : "" });
     this.owns = InputState.new({ value: "" });
-    for (const s of [this.name, this.owns]) s.on("change", (_e, cx) => { this.error = null; cx.notify(); });
+    this.newGroup = InputState.new({ value: "" });  // typed = make this group and put the agent in it
+    this.app = "claude";                             // the program it runs: claude, codex or grok
+    for (const s of [this.name, this.owns, this.newGroup]) s.on("change", (_e, cx) => { this.error = null; cx.notify(); });
     this.name.on("submit", (_e, cx) => this.submit(cx));
     this.owns.on("submit", (_e, cx) => this.submit(cx));
     this.handle = cx.focus_handle();
@@ -41,7 +43,9 @@ export default class CrewForm extends View {
     if (!this.folder) return "Pick the folder it works in.";
     const owns = this.owns.value().trim();
     if (!owns) return "Say what it owns, in a few words. Other agents see this.";
-    return ["add", name, this.folder, owns, this.group];
+    const made = this.newGroup.value().trim().toLowerCase();
+    if (made && !/^[a-z0-9][a-z0-9_]*$/.test(made)) return "A group name may only use letters, digits and _.";
+    return ["add", name, this.folder, owns, made || this.group, this.app];
   }
 
   submit(cx) {
@@ -52,6 +56,12 @@ export default class CrewForm extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        const made = this.mode === "add" ? this.newGroup.value().trim().toLowerCase() : "";
+        if (made && !this.groups.includes(made)) {
+          const g = await exec(crewBin(), ["group", made], { timeout: 30000 });
+          if (g.code !== 0) throw new Error(g.stderr.trim().replace(/^crew: /, "") || "could not make the group");
+          this.groups = [...this.groups, made];
+        }
         const r = await exec(crewBin(), args, { timeout: 60000 });
         if (r.code !== 0) throw new Error(r.stderr.trim().replace(/^crew: /, "") || "crew failed");
         setShared("crew.tick", Date.now());
@@ -108,7 +118,13 @@ export default class CrewForm extends View {
         .child(h_flex().gap(6).children(this.groups.map((g) =>
           h_flex().id(`cf-g-${g}`).h(26).px(10).items_center().rounded(6).border_1().cursor_pointer()
             .border_color(g === this.group ? t.accent : t.input).bg(g === this.group ? t.selected : t.raised)
-            .text_size(11.5).on_click((_e, cx) => { this.group = g; cx.notify(); }).child(g.toUpperCase()))));
+            .text_size(11.5).on_click((_e, cx) => { this.group = g; cx.notify(); }).child(g.toUpperCase()))))
+        .child(label("Or a new group (type a name to make it)")).child(field(this.newGroup))
+        .child(label("Program"))
+        .child(h_flex().gap(6).children([["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"]].map(([a, text]) =>
+          h_flex().id(`cf-a-${a}`).h(26).px(10).items_center().rounded(6).border_1().cursor_pointer()
+            .border_color(a === this.app ? t.accent : t.input).bg(a === this.app ? t.selected : t.raised)
+            .text_size(11.5).on_click((_e, cx) => { this.app = a; cx.notify(); }).child(text))));
     }
     if (this.error) root.child(div().pt(12).text_size(12).text_color(t.blocked).child(this.error));
 
