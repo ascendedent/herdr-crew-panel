@@ -13,7 +13,7 @@ while :; do
   t0=$(date +%s)
   case "$(cat "$d/$id.app" 2>/dev/null)" in  # the program this agent runs (crew add ... <program>); none = Claude Code
     codex) codex --sandbox workspace-write --add-dir "$d" "$(cat "$d/$id.md")" ;;  # may write its folder and its handoff; without the sandbox flag an untrusted folder is read-only and --add-dir is refused
-    grok) grok --add-dir "$d" "$(cat "$d/$id.md")" ;;  # so it may rewrite its own handoff
+    grok) grok "$(cat "$d/$id.md")" ;;  # no --add-dir: Grok fails to start when that folder is not one it trusts, and it writes its handoff without it
     *) if [ -f "$d/$id.resume" ]; then sid=$(cat "$d/$id.resume"); rm "$d/$id.resume"; claude --resume "$sid" -n "$name"  # once: pick an existing session up under this name (CREW_RESUME=<session id> crew add ...)
        else claude -n "$name" "$(cat "$d/$id.md")"; fi ;;
   esac

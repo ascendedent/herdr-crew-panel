@@ -4,7 +4,13 @@ A crew of named coding agents in [Herdr](https://herdr.dev) (Claude Code, Codex 
 
 Each agent has a name, a folder, a one-line "what it owns" and a continuation prompt. An agent rewrites its own prompt with `/handoff`; a fresh session then starts from it under the same name, so other agents keep messaging the same name. A roster says who handles what, and a hook shows it to every session whenever it changes.
 
-![The Crew panel](preview.png)
+![The Crew panel beside a split view of a Codex and a Grok agent, with three agents ticked for a bulk hand off](preview.png)
+
+*The panel on the right: groups, each agent's state, tick boxes with "Hand off selected", and the split view shapes. Left of it, two agents side by side with their names above them.*
+
+| Adding an agent: pick its group and its program | Dragging a tab into the split: the shadow shows where it lands |
+| --- | --- |
+| ![New agent form with Claude Code, Codex and Grok](add-agent.png) | ![A tab dragged over the split view with a drop shadow](drag-split.png) |
 
 ## What you get
 
