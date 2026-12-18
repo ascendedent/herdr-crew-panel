@@ -14,7 +14,8 @@ while :; do
   case "$(cat "$d/$id.app" 2>/dev/null)" in  # the program this agent runs (crew add ... <program>); none = Claude Code
     codex) codex --sandbox workspace-write --add-dir "$d" "$(cat "$d/$id.md")" ;;  # may write its folder and its handoff; without the sandbox flag an untrusted folder is read-only and --add-dir is refused
     grok) grok --add-dir "$d" "$(cat "$d/$id.md")" ;;  # so it may rewrite its own handoff
-    *) claude -n "$name" "$(cat "$d/$id.md")" ;;
+    *) if [ -f "$d/$id.resume" ]; then sid=$(cat "$d/$id.resume"); rm "$d/$id.resume"; claude --resume "$sid" -n "$name"  # once: pick an existing session up under this name (CREW_RESUME=<session id> crew add ...)
+       else claude -n "$name" "$(cat "$d/$id.md")"; fi ;;
   esac
   [ "$(stat -c %Y "$d/$id.md")" -ge "$t0" ] ||
     echo "WARNING: '$name' did not rewrite its handoff this session. A fresh start would use its old handoff ($(date -r "$d/$id.md" '+%b %d %H:%M'))."

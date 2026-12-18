@@ -20,6 +20,8 @@ export default class Crew extends View {
     this.groups = [];
     this.busy = {};      // agent id -> what is running on it
     this.open = null;    // expanded agent id
+    this.picked = {};    // agent id -> true: ticked for a bulk hand off
+    this.sure = null;    // the bulk button pressed once and waiting for its second press
     this.error = null;
     this.where = [];     // which space each Herdr window shows
     this.me = 1;         // this window's number
@@ -96,6 +98,32 @@ export default class Crew extends View {
         .text_color(primary ? t.solid_foreground : t.foreground).text_size(11.5).cursor_pointer()
         .hover((s) => s.opacity(0.85)).on_click(onClick).child(label));
 
+    // Hand off and restart several at once. Busy ones are left alone and named in one notice; the script refuses them anyway.
+    const bulk = (cx, rows) => {
+      const skipped = [];
+      for (const r of rows) {
+        const s = live.get(r.name)?.status;
+        if (!s || this.busy[r.id]) continue;
+        if (s === "working" || s === "blocked") { skipped.push(r.name); continue; }
+        this.crew(cx, r, "handing off", ["rotate", r.name], 480000);
+      }
+      if (skipped.length) notify({ title: "Left alone", body: skipped.join(", ") + (skipped.length > 1 ? " are" : " is") + " busy or waiting on you.", level: "warning", timeout: 12000 });
+      this.picked = {}; this.sure = null; cx.notify();
+    };
+    // a small text button that asks once more before it acts
+    const twice = (key, text, rows) => h_flex().id(key).h(18).px(6).items_center().rounded(4).cursor_pointer().text_size(10.5)
+      .text_color(this.sure === key ? t.foreground : t.muted).bg(this.sure === key ? t.selected : t.chrome).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { if (this.sure === key) bulk(cx, rows); else { this.sure = key; cx.notify(); } })
+      .child(this.sure === key ? `Sure? Restarts ${rows.length}` : text);
+
+    // tick box for a set of agents: ticked when all of them are picked; a click picks or unpicks them all
+    const tickAll = (key, rows) => {
+      const on = rows.length > 0 && rows.every((r) => this.picked[r.id]);
+      return h_flex().id(key).flex_none().w(12).h(12).rounded(3).border_1().items_center().justify_center().cursor_pointer()
+        .border_color(on ? t.accent : t.input).bg(on ? t.accent : t.chrome).text_size(9).text_color(t.chrome).child(on ? "✓" : "")
+        .on_click((_e, cx) => { for (const r of rows) { if (on) delete this.picked[r.id]; else this.picked[r.id] = true; } this.sure = null; cx.notify(); });
+    };
+
     const rowView = (row) => {
       const a = live.get(row.name);
       const where = a ? "herdr" : row.running ? "konsole" : "off";
@@ -112,7 +140,13 @@ export default class Crew extends View {
 
       const head = h_flex().id(`row-${row.id}`).h(30).px(10).gap(8).items_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.open = open ? null : row.id; cx.notify(); })
+        .on_click((_e, cx) => { this.open = open ? null : row.id; this.sure = null; cx.notify(); })
+        // tick box (running agents only): pick it for "Hand off selected"
+        .child(a ? h_flex().id(`pick-${row.id}`).flex_none().w(12).h(12).rounded(3).border_1().items_center().justify_center()
+          .border_color(this.picked[row.id] ? t.accent : t.input).bg(this.picked[row.id] ? t.accent : t.chrome)
+          .text_size(9).text_color(t.chrome).child(this.picked[row.id] ? "✓" : "")
+          .on_click((_e, cx) => { if (this.picked[row.id]) delete this.picked[row.id]; else this.picked[row.id] = true; this.sure = null; cx.notify(); cx.stop_propagation(); })
+          : div().flex_none().w(12))
         // shape as well as colour: "!" badge = needs you, filled dot = update to read, ring = working, faint dot = idle
         .child(a?.status === "blocked"
           ? h_flex().flex_none().w(14).h(14).ml(-3).mr(-3).rounded(4).bg(t.blocked).items_center().justify_center().text_size(10.5).font_semibold().text_color(t.chrome).child("!")
@@ -143,6 +177,12 @@ export default class Crew extends View {
     const needs = agents().filter((a) => a.status === "blocked" && this.rows.some((r) => r.name === a.tab_name)).length;
     const updates = agents().filter((a) => a.status === "done" && this.rows.some((r) => r.name === a.tab_name)).length;
     const body = v_flex().flex_1().min_h(0).overflow_y_scrollbar();
+    const chosen = this.rows.filter((r) => this.picked[r.id] && live.has(r.name));
+    const running = this.rows.filter((r) => live.has(r.name));
+    if (running.length) body.child(h_flex().px(10).pt(8).gap(8).items_center().text_size(10.5).text_color(t.muted)
+      .child(tickAll("sel-all", running))
+      .child(div().child(chosen.length ? `${chosen.length} selected` : "Select all")).child(div().flex_1())
+      .when(chosen.length > 0, (el) => el.child(twice("sel", "Hand off selected", chosen))));
     // the group this window shows comes first (the sort is stable, so the rest keep their order)
     const mine = (g) => this.where.some((w) => w.n === this.me && w.s === g.toUpperCase());
     for (const g of [...this.groups].sort((x, y) => mine(y) - mine(x))) {
@@ -152,10 +192,13 @@ export default class Crew extends View {
       const wins = this.where.filter((w) => w.s === g.toUpperCase()).map((w) => w.n);
       const here = wins.includes(this.me), others = wins.filter((n) => n !== this.me);
       const mark = [here ? "this window" : null, others.length ? "window " + others.join(", ") : null].filter(Boolean).join(" · ");
-      body.child(h_flex().px(10).pt(10).pb(3).gap(6).items_center().text_size(10.5).text_color(t.dim)
+      body.child(h_flex().px(10).pt(10).pb(3).gap(8).items_center().text_size(10.5).text_color(t.dim)
+        .child(rows.some((r) => live.has(r.name)) ? tickAll(`pick-all-${g}`, rows.filter((r) => live.has(r.name))) : div().flex_none().w(12))
         .child(div().child(g.toUpperCase()))
         .child(mark ? h_flex().gap(4).items_center().text_color(here ? t.foreground : t.muted)
-          .child(div().w(9).h(7).rounded(2).border_1().border_color(here ? t.foreground : t.muted)).child(div().child(mark)) : div()));
+          .child(div().w(9).h(7).rounded(2).border_1().border_color(here ? t.foreground : t.muted)).child(div().child(mark)) : div())
+        .child(div().flex_1())
+        .when(rows.some((r) => live.has(r.name)), (el) => el.child(twice(`all-${g}`, "Hand off all", rows.filter((r) => live.has(r.name))))));
       for (const r of rows) body.child(rowView(r));
     }
     if (this.error) body.child(div().p(10).text_size(11.5).text_color(t.blocked).child(this.error));

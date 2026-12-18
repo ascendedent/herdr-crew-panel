@@ -13,6 +13,7 @@ Each agent has a name, a folder, a one-line "what it owns" and a continuation pr
 - **Drag a tab onto a space** to move it there; the tab follows the pointer (`mods/crew-tabs`, `mods/crew-side`, `mods/crew-ghost`). An agent's tab takes its roster line and group with it.
 - **Several Herdr windows on the same agents** (`crew window`, `crew windows`): one window per group if you like. Go to, the Agents list and pop-ups show an agent in the window that already has its space up. On KDE you can also drop a dragged tab on another window.
 - **`crew`**: the script every button runs. `crew` alone lists its commands.
+- **Hand off several at once**: tick agents (or "Select all", or a group's box) and press "Hand off selected", or "Hand off all" on a group. Each asks once more before it restarts anything; busy agents are left alone.
 - **Codex and Grok agents too**: pick the program in the New agent form, or as the last word of `crew add`. They get the roster and `crew tell` explained in their first prompt, and hand off and restart like the rest.
 - **Messages between agents of any kind** (`crew tell "<name>" "<message>"`): typed into the other agent's terminal by Herdr, stamped with who sent it and how to answer. Works for Codex, Grok or anything else in a tab, not only Claude.
 - **`/handoff` and `/crew`** commands for Claude Code, and the roster hook (`claude/`).

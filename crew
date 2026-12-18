@@ -163,6 +163,7 @@ add)
   grep -qi "^Window \"$w\"" "$R" || die "roster.md has no 'Window \"$w\"' section"
 
   printf '%s' "$name" > "$P/$id.name"
+  [ -z "${CREW_RESUME:-}" ] || echo "$CREW_RESUME" > "$P/$id.resume"  # start resumes this Claude Code session once instead of starting fresh
   if [ -f "$N/template.md" ]; then  # your own first prompt for new agents: {name}, {folder} and {owns} are filled in
     NAME=$name FOLDER=$folder OWNS=$owns perl -pe 's/\{name\}/$ENV{NAME}/g; s/\{folder\}/$ENV{FOLDER}/g; s/\{owns\}/$ENV{OWNS}/g' "$N/template.md" > "$P/$id.md"
   else cat > "$P/$id.md" <<EOF
