@@ -1,6 +1,6 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { exec, home, notify, spaces, panes, focused, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { exec, home, notify, spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -69,7 +69,6 @@ export default class Tabs extends View {
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
-    this.copied = new Set();
   }
 
   // The scroll position only settles after layout: look once things have moved.
@@ -242,28 +241,9 @@ export default class Tabs extends View {
       }));
   }
 
-  // crew: Herdr copies a mouse selection on release without a word; pop "Copied" up at the pointer once the selection stops changing.
-  // shortcut: mods get no release event, so a drag held still for 600 ms also counts, and it assumes copy_on_select is on (the default).
-  watchCopy(cx) {
-    const f = focused(), s = f?.selection;
-    const key = s && (s.start.row !== s.end.row || s.start.col !== s.end.col) ? JSON.stringify([f.terminal, s]) : null;
-    if (key === this.copyKey) return;
-    this.copyKey = key;
-    this.copyTimer?.cancel();
-    // a selection already announced comes back when its terminal is focused again: say nothing then
-    if (key && !this.copied.has(key) && !checking()) this.copyTimer = cx.timer.after(600, () => {
-      if (this.copyKey !== key) return;
-      this.copied.add(key);
-      // a "window" overlay leaves the keyboard with the terminal (a popup would take it); Herdr's own pointer is the last press
-      const m = globalThis.window.mouse_position();
-      openOverlay({ mod: "crew-copied", kind: "window", frame: "none", width: 76, height: 24, at: { x: m.x + 10, y: m.y + 14 } });
-    });
-  }
-
   render(cx) {
     const t = theme();
     if (this.menu) return this.renderMenu(t);
-    this.watchCopy(cx);
     const space = spaces().find(p => p.active);
     // crew: while the split view is up, the tabs it shows leave the bar (their names sit above each terminal)
     const splitText = JSON.stringify(layout() ?? {}), splitUp = splitText.includes('"crew-split"');
