@@ -24,6 +24,7 @@ Each agent has a name, a folder, a one-line "what it owns" and a continuation pr
 - **Hand off several at once**: tick agents (or "Select all", or a group's box) and press "Hand off selected", or "Hand off all" on a group. Each asks once more before it restarts anything; busy agents are left alone.
 - **Codex and Grok agents too**: pick the program in the New agent form, or as the last word of `crew add`. They get the roster and `crew tell` explained in their first prompt, and hand off and restart like the rest.
 - **Messages between agents of any kind** (`crew tell "<name>" "<message>"`): typed into the other agent's terminal by Herdr, stamped with who sent it and how to answer. Works for Codex, Grok or anything else in a tab, not only Claude.
+- **"Copied" at the mouse**: highlight text in a terminal and Herdr copies it; a small "✓ Copied" pill pops up beside the pointer (`mods/crew-copied`, opened by `mods/crew-tabs`).
 - **`/handoff` and `/crew`** commands for Claude Code, and the roster hook (`claude/`).
 
 ## Install
@@ -59,6 +60,7 @@ After pulling a new version, run `crew mods`.
 - The "needs me only" sound setting needs `ffmpeg`.
 - `crew-tabs`, `crew-side` and `crew-toast` are copies of Herdr's own mods and do not follow its updates.
 - A split tab cannot be dragged to another space.
+- The "Copied" pill shows once a selection has stopped changing for 0.6 s (mods get no copy event), so a drag held still can show it early. It assumes Herdr's `copy_on_select` is on (the default).
 
 Only the drag and drop, without the crew: [herdr-tab-drag](https://github.com/ascendedent/herdr-tab-drag).
 
