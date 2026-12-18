@@ -1,6 +1,6 @@
 # herdr-crew
 
-A crew of named Claude Code sessions in [Herdr](https://herdr.dev), with a panel to run them.
+A crew of named coding agents in [Herdr](https://herdr.dev) (Claude Code, Codex or Grok, mixed as you like), with a panel to run them.
 
 Each agent has a name, a folder, a one-line "what it owns" and a continuation prompt. An agent rewrites its own prompt with `/handoff`; a fresh session then starts from it under the same name, so other agents keep messaging the same name. A roster says who handles what, and a hook shows it to every session whenever it changes.
 
@@ -20,7 +20,7 @@ Each agent has a name, a folder, a one-line "what it owns" and a continuation pr
 
 ## Install
 
-Needs Herdr 0.1.21 or later, Claude Code, `jq` and `perl`, on Linux.
+Needs Herdr 0.1.21 or later, Claude Code, `jq` and `perl`, on Linux. Codex and Grok are optional: install the ones you want agents to run.
 
 ```sh
 git clone https://github.com/ascendedent/herdr-crew-panel ~/herdr-crew
@@ -45,7 +45,7 @@ After pulling a new version, run `crew mods`.
 
 ## Limits
 
-- Linux only, and Claude Code only: it reads Claude's session files to tell which agents are live.
+- Linux only. Built around Claude Code: the roster hook and the `/handoff` and `/crew` commands are Claude Code's, and outside Herdr only Claude Code agents are seen as running (it reads Claude's session files). Codex and Grok agents get the roster and the hand off explained in their first prompt instead.
 - Each extra Herdr window is a second copy of the app with its own settings folder (`~/.config/herdr-app-2`, ...). Herdr has no multi-window mode of its own yet.
 - Bringing another window to the front and dropping a tab on another window need KDE's `kdotool`. Elsewhere those two quietly do nothing.
 - The "needs me only" sound setting needs `ffmpeg`.
