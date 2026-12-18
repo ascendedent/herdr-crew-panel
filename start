@@ -7,15 +7,18 @@ id="$1"; [ -f "$d/$id.md" ] || id="$(basename "$(grep -lxF -- "$1" "$d"/*.name 2
 [ -f "$d/$id.md" ] || { echo "start: no prompt for '$1' in $d"; exec bash; }
 # Outside Herdr: keep the terminal's own tab title. Inside Herdr this setting would silence Claude's status reports.
 [ -n "${HC_TERMINAL_ID:-}" ] || export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1
+# A file named "auto" in the data folder: every agent opens in its program's automatic mode, whatever the folder's own settings say.
+# Codex needs a sandbox that may write its folder either way (in a folder it does not trust it is read-only and refuses --add-dir).
+if [ -f "$d/../auto" ]; then A=(--permission-mode auto); X=(--approve-for-me); else A=(); X=(--sandbox workspace-write); fi
 while :; do
   [ ! -f ".crew-handoff-$id.md" ] || mv ".crew-handoff-$id.md" "$d/$id.md"  # a handoff left here by an agent that may not write outside its folder
   name="$(cat "$d/$id.name")"  # read each time: the agent may have been renamed since this tab started
   t0=$(date +%s)
   case "$(cat "$d/$id.app" 2>/dev/null)" in  # the program this agent runs (crew add ... <program>); none = Claude Code
-    codex) codex --sandbox workspace-write --add-dir "$d" "$(cat "$d/$id.md")" ;;  # may write its folder and its handoff; without the sandbox flag an untrusted folder is read-only and --add-dir is refused
-    grok) grok "$(cat "$d/$id.md")" ;;  # no --add-dir: Grok fails to start when that folder is not one it trusts, and it writes its handoff without it
-    *) if [ -f "$d/$id.resume" ]; then sid=$(cat "$d/$id.resume"); rm "$d/$id.resume"; claude --resume "$sid" -n "$name"  # once: pick an existing session up under this name (CREW_RESUME=<session id> crew add ...)
-       else claude -n "$name" "$(cat "$d/$id.md")"; fi ;;
+    codex) codex "${X[@]}" --add-dir "$d" "$(cat "$d/$id.md")" ;;  # may write its folder and its handoff; --approve-for-me: approvals go through automatic review, in a sandbox that may write its folder (without it an untrusted folder is read-only and --add-dir is refused)
+    grok) grok "${A[@]}" "$(cat "$d/$id.md")" ;;  # no --add-dir: Grok fails to start when that folder is not one it trusts, and it writes its handoff without it
+    *) if [ -f "$d/$id.resume" ]; then sid=$(cat "$d/$id.resume"); rm "$d/$id.resume"; claude "${A[@]}" --resume "$sid" -n "$name"  # once: pick an existing session up under this name (CREW_RESUME=<session id> crew add ...)
+       else claude "${A[@]}" -n "$name" "$(cat "$d/$id.md")"; fi ;;
   esac
   [ "$(stat -c %Y "$d/$id.md")" -ge "$t0" ] ||
     echo "WARNING: '$name' did not rewrite its handoff this session. A fresh start would use its old handoff ($(date -r "$d/$id.md" '+%b %d %H:%M'))."

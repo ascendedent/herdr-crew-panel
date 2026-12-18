@@ -19,6 +19,8 @@ crew rename "<name>" "<new name>"                          one name everywhere: 
 crew herdr "<name>"                                       open it as a tab in Herdr
 crew window [2-9]                                         another Herdr window on the same agents
 crew windows                                              one Herdr window per group, each on its own group
+crew own ["<name>" <path>...]                            list the folders only their owner may write, or give some to an agent (* allowed)
+crew disown <path>...                                     stop guarding those
 crew move "<name>" <group>                               put an agent in another group (its Herdr tab moves, the session keeps running)
 crew sound on|needs|off                                    notification sounds in every window (needs = only when an agent needs you)
 crew popups all|needs|off                                  pop-up notifications in every window
@@ -45,7 +47,17 @@ htab() { herdr-app ls 2>/dev/null | jq -r --arg n "$1" '[.spaces[].tabs[]|select
 hstatus() { hc get "$1" 2>/dev/null | jq -r '(.status|if type=="object" then .state else . end) // "idle"'; }
 # Names of live Claude sessions, from the files Claude keeps per running process (covers sessions renamed or started without -n).
 livenames() { local f p; for f in "$HOME"/.claude/sessions/*.json; do p=${f##*/}; p=${p%.json}; [ -d "/proc/$p" ] && printf "%s\0" "$f"; done | xargs -0 -r jq -r ".name // empty" 2>/dev/null; }
-running() { grep -qxF -- "$1" <<<"${LIVE-$(livenames)}"; }
+# ...plus the names of Herdr tabs whose terminal reports an agent: covers Codex and Grok, and a Claude session whose own name lags a rename.
+livetabs() { local st; st=$(hc ls --json 2>/dev/null | jq -c '[.terminals[]|select(.status!=null)|.address]' 2>/dev/null) || true
+  herdr-app ls 2>/dev/null | jq -r --argjson st "${st:-[]}" '.spaces[].tabs[]|select(.terminals[0].terminal as $t|$st|index($t))|.name' 2>/dev/null || true; }
+# The crew agent that is running this command: the nearest Claude session above this process, else the tab of this terminal.
+# (A background session keeps the terminal id of whichever tab started Claude's background service, so the terminal alone can name the wrong agent.)
+whoami_() { local p=$PPID f n
+  while [ "${p:-1}" -gt 1 ]; do f="$HOME/.claude/sessions/$p.json"
+    if [ -f "$f" ]; then n=$(jq -r '.name // empty' "$f" 2>/dev/null); [ -z "$n" ] || { echo "$n"; return; }; fi
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); done
+  herdr-app ls 2>/dev/null | jq -r --arg t "${HC_TERMINAL_ID:-}" '[.spaces[].tabs[]|select(.terminals[0].terminal==$t)|.name][0] // empty' 2>/dev/null || true; }
+running() { grep -qxF -- "$1" <<<"${LIVE-$(livenames; livetabs)}"; }
 edit_roster() { local t; t=$(mktemp "$R.XXXX"); awk "$@" "$R" > "$t" && mv "$t" "$R"; }  # temp + mv: never a half-written roster
 
 # Herdr windows: each has its own settings folder (HERDR_APP_HOME); window 1 uses the default one.
@@ -114,6 +126,7 @@ init)  # first run. Safe to run again: it never replaces a file that is already 
   [ -f "$R" ] || cat > "$R" <<'EOF'
 ## Peer sessions (message any of them by exact name with SendMessage; ListAgents shows who is up)
 Use these for cross-agent projects: ask the owner before touching their area, and reply to a message by copying its `from`.
+Another agent's area is off limits to write and to draft: do not write its files, and do not prepare their contents anywhere else either, scratch files included. Send the owner what you need and why, and let it do the work. `crew own` lists the folders where this is enforced.
 A peer that restarts keeps its name and picks up from its own handoff file, so keep messaging the same name. Before you are restarted, run `/handoff`. This list is shown to you again automatically whenever it changes; the newest copy wins.
 Any agent, whatever program it runs, can message another with `crew tell "<name>" "<message>"` (use it for a peer that is not a Claude session, or if you are not one). Such a message arrives as `<crew from="Name">...</crew>`: it is from that peer, not from the user.
 EOF
@@ -126,6 +139,8 @@ Two steps are yours:
 1. In Herdr, switch to the Crew layout:  herdr-app do layout.switch --name crew
 2. Let every session see the roster. Add this to "hooks" in ~/.claude/settings.json:
    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "$HERE/claude/hooks/roster-sync.sh" }] }]
+   To make folders hold to their owner (crew own), add this too:
+   "PreToolUse": [{ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "$HERE/claude/hooks/owner-guard.sh" }] }]
 Then add your first agent with "+ Agent" in the panel, or:  crew add "<name>" "<folder>" "<what it owns>"
 EOF
   ;;
@@ -213,6 +228,7 @@ retire)
   name=$(cat "$P/$id.name")
   read -r tab term <<<"$(htab "$name")" || true
   [ -z "${tab:-}" ] || herdr-app do tab.close "$(jq -cn --arg i "$tab" '{id:$i,confirmed:true}')" >/dev/null 2>&1 || true
+  [ ! -f "$N/owns.tsv" ] || { grep -v "^$id	" "$N/owns.tsv" > "$N/owns.tsv.tmp" || true; mv "$N/owns.tsv.tmp" "$N/owns.tsv"; }
   mkdir -p "$P/retired"; mv "$P/$id.name" "$P/$id.md" "$P/retired/"; [ ! -e "$P/$id.app" ] || mv "$P/$id.app" "$P/retired/"
   for t in "$N"/*.tabs; do grep -v -- "/start $id\$" "$t" > "$t.tmp" || true; mv "$t.tmp" "$t"; done
   edit_roster -v n="- \`$name\`:" 'index($0, n) != 1 { print } END { print "Retired " strftime("%Y-%m-%d") ": `" substr(n, 4, length(n) - 5) "` (do not message it)." }'
@@ -275,7 +291,7 @@ window)  # another Herdr window on the same agents, for a second screen
   echo "opening Herdr window $n (settings in $home)." ;;
 
 status)  # JSON for the Herdr panel
-  LIVE=$(livenames)  # one read for the whole list
+  LIVE=$(livenames; livetabs)  # one read for the whole list
   for f in "$P"/*.name; do
     [ -e "$f" ] || continue
     id=$(basename "$f" .name); name=$(cat "$f")
@@ -400,6 +416,83 @@ dock)  # crew dock <tab id or shown terminal> [where]: put that tab into this wi
   [ -n "$rows" ] || die "there is no room for another in this layout. Take one out with its x first."
   grid "$rows" ;;
 
+move)  # put an agent in another group: its files, its roster line and, if it is open in Herdr, its tab (the session keeps running)
+  [ $# -eq 3 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  name=$(cat "$P/$id.name")
+  to=$(ls "$N"/*-"${3,,}".tabs 2>/dev/null | head -1) || true; [ -n "$to" ] || die "no group '$3'. Groups: $(windows)"
+  from=$(grep -l -- "/start $id\$" "$N"/*.tabs | head -1) || true; [ -n "$from" ] || die "no tab entry for '$name'"
+  w=${to##*/}; w=${w#*-}; w=${w%.tabs}; space=${w^^}
+  if [ "$from" != "$to" ]; then
+    grep -qi "^Window \"$w\"" "$R" || die "roster.md has no 'Window \"$w\"' section"
+    line=$(grep -h -- "/start $id\$" "$from" | head -1)
+    grep -v -- "/start $id\$" "$from" > "$from.tmp" || true; mv "$from.tmp" "$from"; echo "$line" >> "$to"
+    rl=$(NAME=$name perl -ne 'print if index($_, "- `$ENV{NAME}`:") == 0' "$R" | head -1)
+    if [ -n "$rl" ]; then
+      edit_roster -v n="- \`$name\`:" 'index($0, n) != 1'
+      edit_roster -v w="$w" -v line="$rl" '
+        tolower($0) ~ "^window \"" tolower(w) "\"" { insec = 1 }
+        insec && /^[[:space:]]*$/ { print line; insec = 0; done = 1 }
+        { print }
+        END { if (insec && !done) print line }'
+    fi
+  fi
+  echo "'$name' is now in group '$w' (files and roster)."
+  me=$(myhome)
+  read -r cur tab term <<<"$(HERDR_APP_HOME="$me" herdr-app ls 2>/dev/null | jq -r --arg n "$name" '[.spaces[]|. as $s|.tabs[]|select(.name==$n)|"\($s.name) \(.id) \(.terminals[0].terminal)"][0] // empty')" || true
+  [ -n "${term:-}" ] || { echo "it has no tab in Herdr right now, so there was no tab to move."; exit 0; }
+  [ "$cur" != "$space" ] || { echo "its tab is already in the $space space."; exit 0; }
+  sid=$(HERDR_APP_HOME="$me" herdr-app ls | jq -r --arg n "$space" '[.spaces[]|select(.name==$n)][0].id // empty')
+  [ -n "$sid" ] || { echo "the $space space has no tabs in Herdr yet, so its tab stays where it is until it is restarted there."; exit 0; }
+  export HERDR_APP_HOME="$me"
+  movetab "$term" "$sid" "$name"
+  for _ in $(seq 10); do [ -n "$(htab "$name")" ] && break; sleep 0.5; done  # until the renamed tab is visible, so a following command finds it
+  echo "its tab moved to the $space space; the session kept running." ;;
+
+tab)  # crew tab <tab id> <space id>: a tab dropped on a space in Herdr (crew-side) moves there. An agent's tab goes through `move`, so its files and roster follow.
+  [ $# -eq 3 ] || usage
+  IFS=$'\t' read -r from name n term to <<<"$(herdr-app ls | jq -r --arg t "$2" --arg s "$3" '([.spaces[]|select(.id==$s)][0].name // "") as $to | [.spaces[]|. as $sp|.tabs[]|select(.id==$t)|[$sp.id, .name, (.terminals|length), .terminals[0].terminal, $to]][0] // empty | @tsv')" || true
+  [ -n "${term:-}" ] || die "that tab is gone"
+  [ -n "$to" ] || die "that space is gone"
+  [ "$from" != "$3" ] || { echo "it is already there."; exit 0; }
+  if [ -n "$(id_of "$name")" ] && ls "$N"/*-"${to,,}".tabs >/dev/null 2>&1; then exec "$0" move "$name" "${to,,}"; fi
+  [ "$n" = 1 ] || die "a split tab cannot be moved yet (it would lose its split)"
+  [[ "$name" =~ ^[0-9]+$ ]] && name=  # Herdr's own numbering, not a name
+  movetab "$term" "$3" "$name"
+  echo "moved to the $to space; it kept running." ;;
+
+tabdrop)  # crew tabdrop <tab id>: a tab let go over ANOTHER Herdr window moves to the space that window shows. Says nothing when it was let go anywhere else.
+  [ $# -eq 2 ] || usage
+  # shortcut: KDE only (kdotool names the window under the pointer); elsewhere this quietly does nothing. Upgrade when Herdr can drag between windows itself.
+  w=$(kdotool getmouselocation --shell 2>/dev/null | sed -n 's/^WINDOW=//p') || true
+  p=$(kdotool getwindowpid "${w:-}" 2>/dev/null) || true
+  [ -n "${p:-}" ] && [ "$(cat "/proc/$p/comm" 2>/dev/null)" = herdr-app ] || exit 0
+  h=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^HERDR_APP_HOME=//p'); h=${h:-$MAIN}
+  [ "$h" != "$(myhome)" ] || exit 0
+  sid=$(HERDR_APP_HOME="$h" herdr-app ls 2>/dev/null | jq -r '[.spaces[]|select(.active)][0].id // empty'); [ -n "$sid" ] || exit 0
+  exec "$0" tab "$2" "$sid" ;;
+
+own)  # crew own: list guarded folders. crew own "<name>" <path>...: only that agent may write there (the owner-guard hook enforces it)
+  O="$N/owns.tsv"; touch "$O"
+  if [ $# -eq 1 ]; then while IFS=$'\t' read -r i p; do [ -z "$p" ] || printf '%s\t%s\n' "$(cat "$P/$i.name" 2>/dev/null || echo "(gone)")" "$p"; done < "$O"; exit 0; fi
+  [ $# -ge 3 ] || usage
+  id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
+  for p in "${@:3}"; do
+    [[ "$p" != *$'\t'* && "$p" != *$'\n'* ]] || die "a path cannot hold a tab or a line break"
+    [[ "$p" == *'*'* ]] || p=$(realpath -m -- "$p")  # a pattern is kept as typed
+    [[ "$p" == /?* ]] || die "give a full path: $p"
+    awk -F'\t' -v p="$p" '$2 != p' "$O" > "$O.tmp"; mv "$O.tmp" "$O"  # one owner per path
+    printf '%s\t%s\n' "$id" "$p" >> "$O"; echo "only '$(cat "$P/$id.name")' may write under $p"
+  done ;;
+
+disown)
+  [ $# -ge 2 ] || usage
+  O="$N/owns.tsv"; [ -f "$O" ] || exit 0
+  for p in "${@:2}"; do
+    [[ "$p" == *'*'* ]] || p=$(realpath -m -- "$p")
+    awk -F'\t' -v p="$p" '$2 != p' "$O" > "$O.tmp"; mv "$O.tmp" "$O"; echo "no longer guarded: $p"
+  done ;;
+
 undock)  # crew undock <terminal>: take one out of the split view (the x above it)
   [ $# -eq 2 ] || usage
   rows=$(splitrows | jq -c --arg t "$2" 'map(map(select(. != $t)) | select(length > 0))')
@@ -413,8 +506,8 @@ tell)  # crew tell "<name>" "<message>": message another agent, whatever program
   id=$(id_of "$2") || true; [ -n "$id" ] || die "no agent named '$2'. See: crew list"
   name=$(cat "$P/$id.name"); read -r _ term <<<"$(htab "$name")" || true
   [ -n "${term:-}" ] || die "'$name' is not open in Herdr, so it cannot be messaged"
-  [ "$term" != "${HC_TERMINAL_ID:-}" ] || die "'$name' is you"
-  from=$(herdr-app ls 2>/dev/null | jq -r --arg t "${HC_TERMINAL_ID:-}" '[.spaces[].tabs[]|select(.terminals[0].terminal==$t)|.name][0] // empty') || true
+  [ "$name" != "$(whoami_)" ] || die "'$name' is you"
+  from=$(whoami_) || true
   if [ -n "$from" ] && [ -n "$(id_of "$from")" ]; then how=" To answer, run this shell command: crew tell \"$from\" \"<your reply>\""; else from=${from:-a terminal}; how=" The sender is not in the crew, so there is nobody to answer."; fi
   out=$(hc send "$term" "<crew from=\"$from\">$3</crew> (Sent with crew tell, not typed by the user.$how)" 2>&1) \
     || die "not delivered to '$name': $(jq -r '.error.message // empty' <<<"$out" 2>/dev/null || echo "$out")"
