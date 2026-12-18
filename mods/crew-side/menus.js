@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, home, keys, machines, notify, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -126,6 +126,13 @@ export class SidebarMenu {
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      // crew: another Herdr window takes this space (`crew newwindow`)
+      { label: "Move to new window", icon: "monitor", action: () => {
+        closeOverlay(props().overlay);
+        const fail = (why) => notify({ title: "Could not move to a new window", body: why, level: "error" });
+        exec(home() + "/.local/bin/crew", ["newwindow", id], { timeout: 60000 })
+          .then(r => { if (r.code !== 0) fail((r.stderr || r.stdout).trim().replace(/^crew: /, "")); }, e => fail(String(e)));
+      } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];
   }

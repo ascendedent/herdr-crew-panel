@@ -19,6 +19,7 @@ crew rename "<name>" "<new name>"                          one name everywhere: 
 crew herdr "<name>"                                       open it as a tab in Herdr
 crew window [2-9]                                         another Herdr window on the same agents
 crew windows                                              one Herdr window per group, each on its own group
+crew newwindow <space id>                                 open the next free window on that space; this window moves off it
 crew own ["<name>" <path>...]                            list the folders only their owner may write, or give some to an agent (* allowed)
 crew disown <path>...                                     stop guarding those
 crew move "<name>" <group>                               put an agent in another group (its Herdr tab moves, the session keeps running)
@@ -289,6 +290,23 @@ window)  # another Herdr window on the same agents, for a second screen
   "$0" mods >/dev/null 2>&1 || true
   HERDR_APP_HOME="$home" setsid -f herdr-app >/dev/null 2>&1
   echo "opening Herdr window $n (settings in $home)." ;;
+
+newwindow)  # the space menu's "Move to new window": open the next free window (2-9) on that space; this window moves to the next space
+  [ $# -eq 2 ] || usage
+  sid=$2; me=$(myhome); open=$(openhomes || true); n=
+  for i in 2 3 4 5 6 7 8 9; do grep -qxF "$MAIN-$i" <<<"$open" || { n=$i; break; }; done
+  [ -n "$n" ] || die "windows 2 to 9 are all open"
+  sel=$(jq -cn --arg i "$sid" '{id:$i}')
+  HERDR_APP_HOME="$me" herdr-app ls 2>/dev/null | jq -e --arg i "$sid" 'any(.spaces[]; .id==$i)' >/dev/null || die "no such space"
+  "$0" window "$n" >/dev/null
+  for _ in $(seq 40); do HERDR_APP_HOME="$MAIN-$n" herdr-app ls >/dev/null 2>&1 && break; sleep 0.25; done
+  HERDR_APP_HOME="$MAIN-$n" herdr-app do space.select "$sel" >/dev/null 2>&1 || die "window $n opened but could not show that space"
+  # this window moves off it: to the space after it, else the one before (none left: it stays)
+  next=$(HERDR_APP_HOME="$me" herdr-app ls 2>/dev/null | jq -r --arg i "$sid" '.spaces as $s | ($s|map(.id)|index($i)) as $k
+    | if ($s[$k].active|not) then empty elif $k+1 < ($s|length) then $s[$k+1].id elif $k > 0 then $s[$k-1].id else empty end')
+  [ -z "$next" ] || HERDR_APP_HOME="$me" herdr-app do space.select "$(jq -cn --arg i "$next" '{id:$i}')" >/dev/null 2>&1 || true
+  raise "$MAIN-$n"
+  echo "window $n shows it." ;;
 
 status)  # JSON for the Herdr panel
   LIVE=$(livenames; livetabs)  # one read for the whole list
